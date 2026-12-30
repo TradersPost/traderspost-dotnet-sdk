@@ -44,7 +44,7 @@ public interface IBrokersResource
     /// Get what a broker supports
     /// </summary>
     /// <remarks>
-    /// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.  Needs the `read:account` scope.
+    /// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it, and what the broker reports about accounts, positions and orders, its limits, what it does in bulk, what it streams and how it is connected, so a client knows before it asks. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.  Needs the `read:account` scope.
     /// </remarks>
     /// <exception cref="TradersPostException">Thrown when the API refuses the call (a subclass tells which) or cannot be reached.</exception>
     /// <param name="id">The id of the broker.</param>
@@ -58,7 +58,7 @@ public interface IBrokersResource
     /// As <see cref="GetCapabilitiesAsync(string, AssetClass?, System.Threading.CancellationToken, TradersPostRequestOptions?)"/>, with the status and the headers of the answer. Get what a broker supports
     /// </summary>
     /// <remarks>
-    /// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.  Needs the `read:account` scope.
+    /// The order types, time in force values, order classes, bracket and trailing stop support, extended hours, options, index options and futures support, shorting, fractional quantity and quotes of a broker that can be connected to the account (`{id}` is its `id` or its `slug`), so an order can be built to fit it, and what the broker reports about accounts, positions and orders, its limits, what it does in bulk, what it streams and how it is connected, so a client knows before it asks. Send `asset_class` to narrow them to one asset class. A new order through the API is sent as simple, bracket or oto, whatever else `order_classes` lists.  Needs the `read:account` scope.
     /// </remarks>
     /// <exception cref="TradersPostException">Thrown when the API refuses the call (a subclass tells which) or cannot be reached.</exception>
     /// <param name="id">The id of the broker.</param>

@@ -35,6 +35,9 @@ public class TradersPostClient : ITradersPostClient
     public virtual IAccountResource Account { get; }
 
     /// <inheritdoc/>
+    public virtual IBarsResource Bars { get; }
+
+    /// <inheritdoc/>
     public virtual IBrokersResource Brokers { get; }
 
     /// <inheritdoc/>
@@ -222,6 +225,7 @@ public class TradersPostClient : ITradersPostClient
         var transport = new Transport(apiClient, requireIdempotencyKey: options.RequireIdempotencyKey, tokenProvider: options.TokenProvider, ownsConnections: apiClient.OwnsConnections);
 
         this.Account = new AccountResource(new AccountApi(transport, transport, configuration));
+        this.Bars = new BarsResource(new BarsApi(transport, transport, configuration));
         this.Brokers = new BrokersResource(new BrokersApi(transport, transport, configuration));
         this.ConnectionAccounts = new ConnectionAccountsResource(new ConnectionAccountsApi(transport, transport, configuration));
         this.Connections = new ConnectionsResource(new ConnectionsApi(transport, transport, configuration));

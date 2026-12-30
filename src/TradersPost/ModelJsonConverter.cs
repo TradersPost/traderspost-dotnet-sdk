@@ -29,7 +29,7 @@ public sealed class ModelJsonConverter : JsonConverterFactory
     private static readonly JsonSerializerSettings ReadSettings = new JsonSerializerSettings(Transport.Settings) { NullValueHandling = NullValueHandling.Include };
 
     /// <inheritdoc/>
-    public override bool CanConvert(Type typeToConvert) => typeToConvert.Namespace == "TradersPost.Model" && !typeToConvert.IsValueType;
+    public override bool CanConvert(Type typeToConvert) => typeToConvert.Namespace == "TradersPost.Model" && !typeToConvert.IsValueType || typeToConvert == typeof(Streaming.StreamBar);
 
     /// <inheritdoc/>
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)

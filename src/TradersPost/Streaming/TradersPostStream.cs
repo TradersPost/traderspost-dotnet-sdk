@@ -17,7 +17,7 @@ namespace TradersPost.Streaming;
 /// <summary>Opens streams from a client: <c>await using var stream = client.OpenStream(options)</c>.</summary>
 public static class TradersPostStreamExtensions
 {
-    /// <summary>A stream of the quotes, orders and positions the options subscribe to. Nothing is opened until you read it.</summary>
+    /// <summary>A stream of the quotes, bars, orders, positions and app events the options subscribe to. Nothing is opened until you read it.</summary>
     /// <param name="client">The client whose token opens the sessions.</param>
     /// <param name="options">What to subscribe to and how the stream behaves.</param>
     public static TradersPostStream OpenStream(this ITradersPostClient client, StreamOptions options)
@@ -27,7 +27,7 @@ public static class TradersPostStreamExtensions
 }
 
 /// <summary>
-/// Real-time quotes (market endpoint) and orders and positions (trading endpoint), over one WebSocket for each endpoint the subscriptions need.
+/// Real-time quotes and bars (market endpoint), orders and positions (trading endpoint) and app events (events endpoint), over one WebSocket for each endpoint the subscriptions need.
 /// Read the messages with <c>await foreach (var message in stream.ReadAllAsync(token))</c>. The stream does everything the protocol asks: a new session for
 /// every connection, <c>hello</c> then the subscriptions (again after every reconnect), a JSON ping every 20 s, a reconnect after 60 s of silence,
 /// <c>reauthorize</c> before the session ends, a back-off with jitter that honours <c>goodbye.reconnect_after_ms</c> and <c>Retry-After</c> and that
@@ -65,7 +65,7 @@ public sealed class TradersPostStream : IAsyncDisposable
     // more can be subscribed. Read and changed under the gate.
     private bool ended;
 
-    // Some connection, of either endpoint, has said hello: the client has made its calls, so one that fails now is made again.
+    // Some connection, of any endpoint, has said hello: the client has made its calls, so one that fails now is made again.
     private volatile bool greeted;
 
     // The endpoints of the options: a session without one of them ends the stream. One only SubscribeAsync asked for may end alone.
@@ -207,7 +207,7 @@ public sealed class TradersPostStream : IAsyncDisposable
     }
 
     /// <summary>
-    /// Adds and removes symbols of a quotes subscription, for now and for every reconnect. Cancelled before the change could be sent, it changes nothing;
+    /// Adds and removes symbols of a quotes or bars subscription, for now and for every reconnect. Cancelled before the change could be sent, it changes nothing;
     /// cancelled after, only the wait ends.
     /// </summary>
     public async Task ModifyAsync(StreamSubscription subscription, IEnumerable<string>? addSymbols = null, IEnumerable<string>? removeSymbols = null, CancellationToken cancellationToken = default)
@@ -300,7 +300,7 @@ public sealed class TradersPostStream : IAsyncDisposable
     {
         lock (this.gate)
         {
-            // The gateway takes no quotes subscription without a symbol: it is sent once it has one.
+            // The gateway takes no quotes or bars subscription without a symbol: it is sent once it has one.
             var empty = subscription.Endpoint == StreamEndpoint.Market && subscription.Symbols.Count == 0;
 
             // One that was withdrawn while it waited its turn was never written: it needs no command at all.
@@ -611,11 +611,11 @@ public sealed class TradersPostStream : IAsyncDisposable
         this.stop.Dispose();
     }
 
-    /// <summary>A session has two tickets, one for each endpoint, that last 60 s: the endpoints that connect (or renew) within this window share one session.</summary>
+    /// <summary>A session has a ticket for each endpoint, that lasts 60 s: the endpoints that connect (or renew) within this window share one session.</summary>
     private static readonly TimeSpan SessionShareWindow = TimeSpan.FromSeconds(20);
 
     /// <summary>
-    /// The session an endpoint connects or renews with: one request opens a session that carries a ticket for each endpoint, so the second endpoint that asks within
+    /// The session an endpoint connects or renews with: one request opens a session that carries a ticket for each endpoint, so another endpoint that asks within
     /// <see cref="SessionShareWindow"/> takes the ticket of the first one's session instead of opening another. An endpoint never takes two tickets of one session (a ticket is single-use).
     /// </summary>
     private async Task<TradersPost.Model.StreamingSession> SessionForAsync(StreamEndpoint endpoint, CancellationToken cancellationToken)
@@ -828,7 +828,7 @@ public sealed class TradersPostStream : IAsyncDisposable
 
             if (failure != null)
             {
-                // An endpoint failed for good: the stream ends with the failure, after the messages that came before it, and the other endpoint is closed.
+                // An endpoint failed for good: the stream ends with the failure, after the messages that came before it, and the other endpoints are closed.
                 this.queue.Writer.TryComplete(failure);
 
                 try
@@ -1367,15 +1367,16 @@ public sealed class TradersPostStream : IAsyncDisposable
         private async Task<(Uri Url, string Subprotocol, string Ticket)> OpenSessionAsync(CancellationToken cancellationToken)
         {
             var session = await this.owner.SessionForAsync(this.endpoint, cancellationToken).ConfigureAwait(false);
-            var endpoint = this.endpoint == StreamEndpoint.Market ? session.Endpoints?.Market : session.Endpoints?.Trading;
+            var (endpoint, missing) = this.endpoint switch
+            {
+                StreamEndpoint.Market => (session.Endpoints?.Market, "The session has no market endpoint: the token needs the stream:market scope."),
+                StreamEndpoint.Events => (session.Endpoints?.Events, "The session has no events endpoint: the token needs the stream:events scope."),
+                _ => (session.Endpoints?.Trading, "The session has no trading endpoint, so orders and positions cannot be streamed: the token needs the stream:trading scope and at least one account that carries orders and positions (TradersPost Paper carries quotes and bars only; a broker's own paper account streams orders). Poll orders and positions over REST, or subscribe to quotes only."),
+            };
 
             if (endpoint == null)
             {
-                throw new TradersPostStreamException(
-                    this.endpoint == StreamEndpoint.Market
-                        ? "The session has no market endpoint: the token needs the stream:market scope."
-                        : "The session has no trading endpoint, so orders and positions cannot be streamed: the token needs the stream:trading scope and at least one account that carries orders and positions (TradersPost Paper carries quotes only; a broker's own paper account streams orders). Poll orders and positions over REST, or subscribe to quotes only.",
-                    this.endpoint);
+                throw new TradersPostStreamException(missing, this.endpoint);
             }
 
             return (this.Gateway(new Uri(endpoint.Url)), session.Subprotocol, endpoint.Ticket);

@@ -54,11 +54,12 @@ public partial class OAuthTests
     public void TheScopesAndTheDefaultsAreTheOnesOfTheApi()
     {
         var vectors = Vectors();
-        var all = new[] { Scope.ReadAccount, Scope.ReadTrading, Scope.WriteConfig, Scope.WriteTradingPaper, Scope.WriteTradingLive, Scope.StreamMarket, Scope.StreamTrading };
+        var all = new[] { Scope.ReadAccount, Scope.ReadTrading, Scope.WriteConfig, Scope.WriteTradingPaper, Scope.WriteTradingLive, Scope.StreamMarket, Scope.StreamTrading, Scope.StreamEvents };
 
         Assert.Equal(vectors.GetProperty("scopes").EnumerateArray().Select(item => item.GetString()), all.Select(scope => scope.Value));
         Assert.Equal(vectors.GetProperty("defaultScopes").EnumerateArray().Select(item => item.GetString()), Scope.Defaults.Select(scope => scope.Value));
         Assert.DoesNotContain(Scope.WriteTradingLive, Scope.Defaults);
+        Assert.DoesNotContain(Scope.StreamEvents, Scope.Defaults);
         Assert.Equal(new Scope("read:account"), Scope.ReadAccount);
     }
 
@@ -488,7 +489,7 @@ public partial class OAuthTests
     {
         foreach (var loopback in new[] { "http://localhost:8089", "http://127.0.0.1:8089", "http://[::1]:8089", "https://api.example" })
         {
-            using var helpers = new OAuthClient(new OAuthOptions { ClientId = "a", BaseUrl = loopback, AuthorizationEndpoint = loopback + "/a", TokenEndpoint = loopback + "/t", RegistrationEndpoint = loopback + "/r" });
+            using var helpers = new OAuthClient(new OAuthOptions { ClientId = "a", BaseUrl = loopback, AuthorizationEndpoint = loopback + "/a", TokenEndpoint = loopback + "/t", RegistrationEndpoint = loopback + "/r", RevocationEndpoint = loopback + "/v" });
         }
 
         foreach (var bad in new[] { "http://api.example", "http://localhostile.example", "http://127.0.0.2", "http://app.localhost", "ftp://api.example", "api.example", "https://", "https://user:pw@api.example", "https://user@api.example", "https://api.example\\@evil.example", "https://api.example/a b", "https://api.example/\u0001", "https://api.example/\u007f", "https://api.example/a\\b" })
@@ -497,6 +498,7 @@ public partial class OAuthTests
             Assert.Throws<TradersPostConfigurationException>(() => new OAuthClient(new OAuthOptions { ClientId = "a", AuthorizationEndpoint = bad }));
             Assert.Throws<TradersPostConfigurationException>(() => new OAuthClient(new OAuthOptions { ClientId = "a", TokenEndpoint = bad }));
             Assert.Throws<TradersPostConfigurationException>(() => new OAuthClient(new OAuthOptions { ClientId = "a", RegistrationEndpoint = bad }));
+            Assert.Throws<TradersPostConfigurationException>(() => new OAuthClient(new OAuthOptions { ClientId = "a", RevocationEndpoint = bad }));
         }
     }
 
@@ -514,6 +516,7 @@ public partial class OAuthTests
             new OAuthMetadata { AuthorizationEndpoint = "http://api.example/a" },
             new OAuthMetadata { TokenEndpoint = "http://api.example/t" },
             new OAuthMetadata { RegistrationEndpoint = "http://api.example/r" },
+            new OAuthMetadata { RevocationEndpoint = "http://api.example/v" },
         })
         {
             Assert.Throws<TradersPostConfigurationException>(() => options.WithMetadata(bad));
@@ -600,6 +603,7 @@ public partial class OAuthTests
         await Assert.ThrowsAsync<TradersPostInvalidArgumentException>(() => helpers.ExchangeAsync("c", "https://a/cb", "short"));
         await Assert.ThrowsAsync<TradersPostInvalidArgumentException>(() => helpers.ExchangeAsync("c", "https://a/cb", Verifier() + "\n"));
         await Assert.ThrowsAsync<TradersPostInvalidArgumentException>(() => helpers.RefreshAsync(string.Empty));
+        await Assert.ThrowsAsync<TradersPostInvalidArgumentException>(() => helpers.RevokeAsync(string.Empty));
         Assert.Null(stub.Last);
     }
 
@@ -665,13 +669,14 @@ public partial class OAuthTests
     [Fact]
     public void ABlankFieldOfTheMetadataKeepsTheEndpointSetByHand()
     {
-        var options = new OAuthOptions { ClientId = "a", AuthorizationEndpoint = "https://api.example/a", TokenEndpoint = "https://api.example/t", RegistrationEndpoint = "https://api.example/r" };
+        var options = new OAuthOptions { ClientId = "a", AuthorizationEndpoint = "https://api.example/a", TokenEndpoint = "https://api.example/t", RegistrationEndpoint = "https://api.example/r", RevocationEndpoint = "https://api.example/v" };
 
         var merged = options.WithMetadata(new OAuthMetadata { TokenEndpoint = "https://other.example/token" });
 
         Assert.Equal("https://api.example/a", merged.AuthorizationEndpoint);
         Assert.Equal("https://other.example/token", merged.TokenEndpoint);
         Assert.Equal("https://api.example/r", merged.RegistrationEndpoint);
+        Assert.Equal("https://api.example/v", merged.RevocationEndpoint);
     }
 
     [Fact]
@@ -714,6 +719,32 @@ public partial class OAuthTests
         Assert.Equal("s", stub.Form["client_secret"]);
         Assert.Equal("a", stub.Form["client_id"]);
         Assert.Null(stub.Last!.Headers.Authorization);
+    }
+
+    [Fact]
+    public async Task ARevokeNeedsNoBodyInTheAnswerAndGoesToTheAnnouncedEndpoint()
+    {
+        var stub = new Stub(200, "{\"issuer\":\"https://api.example\",\"revocation_endpoint\":\"https://api.example/elsewhere\"}");
+        using var helpers = Helpers(stub, new OAuthOptions { ClientId = "app-1" });
+        using var informed = Helpers(stub, new OAuthOptions { ClientId = "app-1" }.WithMetadata(await helpers.DiscoverAsync()));
+
+        stub.Reply = string.Empty;
+        await helpers.RevokeAsync("r1");
+
+        Assert.Equal(HttpMethod.Post, stub.Last!.Method);
+        Assert.Equal("/oauth/revoke", stub.Last.RequestUri!.AbsolutePath);
+        Assert.Equal("token=r1&client_id=app-1", stub.Body);
+
+        stub.Reply = "not JSON";
+        await informed.RevokeAsync("r1");
+
+        Assert.Equal("/elsewhere", stub.Last.RequestUri!.AbsolutePath);
+
+        stub.Status = 307;
+        var redirect = await Assert.ThrowsAsync<OAuthException>(() => helpers.RevokeAsync("r1"));
+
+        Assert.Equal(OAuthException.BadResponse, redirect.Code);
+        Assert.Equal(307, redirect.Status);
     }
 
     [Fact]

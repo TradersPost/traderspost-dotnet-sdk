@@ -15,14 +15,14 @@ public enum StreamBackpressure
     /// <summary>The stream stops reading the socket until there is room (nothing is lost; a reader that stays behind long enough is closed by the server with 4509 and the stream reconnects with fresh snapshots). The default.</summary>
     Wait,
 
-    /// <summary>The oldest queued quote is dropped to make room (quotes are conflated by the server anyway). Nothing else is ever dropped: with no quote waiting the stream stops reading until there is room, as with <see cref="Wait"/>.</summary>
+    /// <summary>The oldest queued quote (quotes are conflated by the server anyway), or the oldest forming bar behind which a newer state of the same bar waits, is dropped to make room. Nothing else is ever dropped: with neither waiting the stream stops reading until there is room, as with <see cref="Wait"/>.</summary>
     DropOldest,
 }
 
 /// <summary>How a <see cref="TradersPostStream"/> behaves. Every member has a default.</summary>
 public sealed class StreamOptions
 {
-    /// <summary>What to subscribe to. A subscription of quotes opens the market endpoint, one of orders or positions the trading endpoint; each socket subscribes again after every reconnect.</summary>
+    /// <summary>What to subscribe to. A subscription of quotes or bars opens the market endpoint, one of orders or positions the trading endpoint, one of app events the events endpoint; each socket subscribes again after every reconnect.</summary>
     public IList<StreamSubscription> Subscriptions { get; } = new List<StreamSubscription>();
 
     /// <summary>How often a ping is sent, 20 seconds by default. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> turns the pings off, and nothing else.</summary>
@@ -57,7 +57,7 @@ public sealed class StreamOptions
 
     /// <summary>
     /// False by default: a socket closed with 4409 (a newer connection of the same credential replaced it) is not opened again, so two programs
-    /// do not take the slot from each other for ever. The stream reports the close (<see cref="ClosedMessage"/>) and then ends, both endpoints, with a
+    /// do not take the slot from each other for ever. The stream reports the close (<see cref="ClosedMessage"/>) and then ends, every endpoint, with a
     /// <see cref="TradersPostStreamException"/> whose <see cref="TradersPostStreamException.Reason"/> is <see cref="StreamEndReason.Replaced"/>.
     /// </summary>
     public bool ReconnectWhenReplaced { get; set; }
@@ -94,7 +94,7 @@ public sealed class StreamOptions
     public Func<double>? Jitter { get; set; }
 }
 
-/// <summary>What to receive on one socket. Make one with <see cref="Quotes"/> or <see cref="Trading"/>.</summary>
+/// <summary>What to receive on one socket. Make one with <see cref="Quotes"/>, <see cref="Bars"/>, <see cref="Trading"/> or <see cref="AppEvents"/>.</summary>
 public sealed class StreamSubscription
 {
     private readonly List<string> symbols;
@@ -110,10 +110,10 @@ public sealed class StreamSubscription
     /// <summary>The endpoint that carries what this subscribes to.</summary>
     public StreamEndpoint Endpoint { get; }
 
-    /// <summary>The channels: <c>quotes</c>, or <c>orders</c> and <c>positions</c>.</summary>
+    /// <summary>The channels: <c>quotes</c> and <c>bars</c>; <c>orders</c> and <c>positions</c>; or those of app events (<c>signals</c>, <c>trades</c>).</summary>
     public IReadOnlyList<string> Channels { get; }
 
-    /// <summary>The symbols of a quotes subscription, as they are now (<see cref="TradersPostStream.ModifyAsync"/> changes them).</summary>
+    /// <summary>The symbols of a quotes or bars subscription, as they are now (<see cref="TradersPostStream.ModifyAsync"/> changes them).</summary>
     public IReadOnlyList<string> Symbols
     {
         get
@@ -144,6 +144,41 @@ public sealed class StreamSubscription
     /// <param name="sources">Market data sources (<c>massive</c>); naming only these leaves the accounts out.</param>
     public static StreamSubscription Quotes(IEnumerable<string> symbols, TimeSpan? minInterval = null, IEnumerable<string>? accounts = null, IEnumerable<string>? sources = null)
     {
+        var extra = new JsonObject();
+
+        if (minInterval is { } interval)
+        {
+            extra["min_interval_ms"] = (long)interval.TotalMilliseconds;
+        }
+
+        return Market("quotes", symbols, accounts, sources, extra);
+    }
+
+    /// <summary>Candlestick bars of symbols, forming and closed, from the first of your broker accounts that has them (<paramref name="accounts"/>: ids, default all of them) or from TradersPost's own market data sources (<paramref name="sources"/>). Subscribe once for each chart, and name the account or the source its history is read from: the bars of two sources differ.</summary>
+    /// <param name="symbols">The symbols, in the spellings of the REST routes (<c>AAPL</c>, <c>BTC-USD</c>).</param>
+    /// <param name="timeframe">How long each bar is (<c>BarTimeframe._5m</c> or <c>"5m"</c>).</param>
+    /// <param name="session">The hours the bars of a stock cover, regular when null. Other markets have one session.</param>
+    /// <param name="accounts">Connection account ids; null for all of them.</param>
+    /// <param name="sources">Market data sources (<c>massive</c>); naming only these leaves the accounts out.</param>
+    public static StreamSubscription Bars(IEnumerable<string> symbols, BarTimeframe timeframe, BarSessionChoice? session = null, IEnumerable<string>? accounts = null, IEnumerable<string>? sources = null)
+    {
+        if (timeframe.Value.Length == 0)
+        {
+            throw new TradersPostInvalidArgumentException("The timeframe is required.", nameof(timeframe));
+        }
+
+        var extra = new JsonObject { ["timeframe"] = timeframe.Value };
+
+        if (session is { } hours)
+        {
+            extra["session"] = hours.Value;
+        }
+
+        return Market("bars", symbols, accounts, sources, extra);
+    }
+
+    private static StreamSubscription Market(string channel, IEnumerable<string> symbols, IEnumerable<string>? accounts, IEnumerable<string>? sources, JsonObject extra)
+    {
         if (symbols == null)
         {
             throw new TradersPostInvalidArgumentException("The symbols are required.", nameof(symbols));
@@ -157,13 +192,6 @@ public sealed class StreamSubscription
             throw new TradersPostInvalidArgumentException("At least one symbol is required.", nameof(symbols));
         }
 
-        var extra = new JsonObject();
-
-        if (minInterval is { } interval)
-        {
-            extra["min_interval_ms"] = (long)interval.TotalMilliseconds;
-        }
-
         if (accounts != null)
         {
             extra["accounts"] = AccountIds(accounts);
@@ -175,7 +203,7 @@ public sealed class StreamSubscription
             extra["sources"] = new JsonArray(sources.Select(source => (JsonNode?)JsonValue.Create(source)).ToArray());
         }
 
-        return new StreamSubscription(StreamEndpoint.Market, new[] { "quotes" }, list, extra);
+        return new StreamSubscription(StreamEndpoint.Market, new[] { channel }, list, extra);
     }
 
     // The API takes an id in any case, the gateway compares it as it is written: in lower case.
@@ -226,6 +254,23 @@ public sealed class StreamSubscription
         return new StreamSubscription(StreamEndpoint.Trading, channels, Array.Empty<string>(), extra);
     }
 
+    /// <summary>
+    /// Events of your TradersPost account (not of a broker connection, so there are no accounts or symbols): the token needs <c>stream:events</c>.
+    /// Missed events are not replayed.
+    /// </summary>
+    /// <param name="channels">The channels; null for <c>signals</c> and <c>trades</c>. A name this version does not know is sent as it is, and the server refuses one it does not know.</param>
+    public static StreamSubscription AppEvents(IEnumerable<string>? channels = null)
+    {
+        var list = channels?.ToList() ?? new List<string> { "signals", "trades" };
+
+        if (list.Count == 0)
+        {
+            throw new TradersPostInvalidArgumentException("At least one channel is required.", nameof(channels));
+        }
+
+        return new StreamSubscription(StreamEndpoint.Events, list, Array.Empty<string>(), new JsonObject());
+    }
+
     /// <summary>Changes the symbols and answers what really changed, so that a refused change can be undone.</summary>
     internal (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) ChangeSymbols(IEnumerable<string> add, IEnumerable<string> remove)
     {
@@ -269,7 +314,7 @@ public enum StreamEndReason
     /// <summary>The API refused to open a session (<c>no_streamable_accounts</c>, <c>streaming_not_available</c>, <c>insufficient_scope</c>, a bad token...). Nothing the stream can retry: fix the cause, then start a new stream.</summary>
     SessionRefused,
 
-    /// <summary>The session has no endpoint for what was subscribed to: no market endpoint (the token lacks <c>stream:market</c>) or no trading endpoint (the token lacks <c>stream:trading</c>, or none of its accounts carries orders and positions: TradersPost Paper carries quotes only).</summary>
+    /// <summary>The session has no endpoint for what was subscribed to: no market endpoint (the token lacks <c>stream:market</c>), no trading endpoint (the token lacks <c>stream:trading</c>, or none of its accounts carries orders and positions: TradersPost Paper carries quotes and bars only) or no events endpoint (the token lacks <c>stream:events</c>).</summary>
     MissingScope,
 
     /// <summary>The gateway refused the WebSocket handshake with an HTTP 4xx that repeating cannot fix (any except 408 and 429; a 401 only the second time in a row).</summary>

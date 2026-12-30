@@ -8,7 +8,7 @@ namespace TradersPost.OAuth;
 /// <summary>The app and the server the OAuth helpers talk for.</summary>
 public class OAuthOptions
 {
-    /// <summary>The API address (<see cref="TradersPostClient.DefaultBaseUrl"/> when null; an empty or blank string is refused with a <see cref="TradersPostConfigurationException"/>). The token and registration endpoints are found under it unless named below.</summary>
+    /// <summary>The API address (<see cref="TradersPostClient.DefaultBaseUrl"/> when null; an empty or blank string is refused with a <see cref="TradersPostConfigurationException"/>). The token, registration and revocation endpoints are found under it unless named below.</summary>
     public string? BaseUrl { get; set; }
 
     /// <summary>The app: a registered id, or the https address of its client metadata document.</summary>
@@ -44,6 +44,9 @@ public class OAuthOptions
     /// <summary>Overrides the registration endpoint derived from the base URL (null leaves it derived; an empty or blank string is refused).</summary>
     public string? RegistrationEndpoint { get; set; }
 
+    /// <summary>Overrides the revocation endpoint derived from the base URL (null leaves it derived; an empty or blank string is refused).</summary>
+    public string? RevocationEndpoint { get; set; }
+
     /// <summary>
     /// A copy of the options with the endpoints the server announced (see <see cref="OAuthClient.DiscoverAsync"/>). It refuses, with a <see cref="TradersPostConfigurationException"/>,
     /// an issuer or an endpoint that is not <c>https</c> (<c>http</c> only for <c>localhost</c>, <c>127.0.0.1</c> and <c>[::1]</c>). A field the server left blank keeps the value set here.
@@ -61,11 +64,13 @@ public class OAuthOptions
         OAuthClient.RequireSecureIfSet(metadata.AuthorizationEndpoint, "The authorization endpoint");
         OAuthClient.RequireSecureIfSet(metadata.TokenEndpoint, "The token endpoint");
         OAuthClient.RequireSecureIfSet(metadata.RegistrationEndpoint, "The registration endpoint");
+        OAuthClient.RequireSecureIfSet(metadata.RevocationEndpoint, "The revocation endpoint");
 
         var copy = (OAuthOptions)this.MemberwiseClone();
         copy.AuthorizationEndpoint = string.IsNullOrEmpty(metadata.AuthorizationEndpoint) ? this.AuthorizationEndpoint : metadata.AuthorizationEndpoint;
         copy.TokenEndpoint = string.IsNullOrEmpty(metadata.TokenEndpoint) ? this.TokenEndpoint : metadata.TokenEndpoint;
         copy.RegistrationEndpoint = string.IsNullOrEmpty(metadata.RegistrationEndpoint) ? this.RegistrationEndpoint : metadata.RegistrationEndpoint;
+        copy.RevocationEndpoint = string.IsNullOrEmpty(metadata.RevocationEndpoint) ? this.RevocationEndpoint : metadata.RevocationEndpoint;
 
         return copy;
     }

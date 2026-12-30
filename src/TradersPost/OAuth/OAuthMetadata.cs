@@ -20,6 +20,9 @@ public class OAuthMetadata
     /// <summary>Where an app registers itself (empty when the server has none).</summary>
     public string RegistrationEndpoint { get; init; } = string.Empty;
 
+    /// <summary>Where an app revokes a token (empty when the server has none).</summary>
+    public string RevocationEndpoint { get; init; } = string.Empty;
+
     /// <summary>The scopes the server knows.</summary>
     public IReadOnlyList<Scope> ScopesSupported { get; init; } = new List<Scope>();
 
@@ -47,6 +50,7 @@ public class OAuthMetadata
         AuthorizationEndpoint = OAuthJson.String(json, "authorization_endpoint"),
         TokenEndpoint = OAuthJson.String(json, "token_endpoint"),
         RegistrationEndpoint = OAuthJson.String(json, "registration_endpoint"),
+        RevocationEndpoint = OAuthJson.String(json, "revocation_endpoint"),
         ScopesSupported = OAuthJson.Scopes(json, "scopes_supported"),
         ResponseTypesSupported = OAuthJson.Strings(json, "response_types_supported"),
         GrantTypesSupported = OAuthJson.Strings(json, "grant_types_supported"),

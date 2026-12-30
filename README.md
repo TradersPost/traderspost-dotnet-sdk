@@ -8,7 +8,7 @@ read and change your account, strategies, subscriptions, orders and positions fr
 | Package | NuGet package `TradersPost` (assembly and root namespace `TradersPost`) |
 | Requires | .NET 8 or newer; built and tested on .NET 8, 9 and 10 |
 | API | `https://api.traderspost.io`, version 1 (`/v1`) |
-| Status | **Preview.** Version 0.5.0 is published to NuGet. |
+| Status | **Preview.** Version 0.6.0 is published to NuGet. |
 
 ## Install
 
@@ -49,7 +49,7 @@ token for [Authentication](#authentication): the account of the person who appro
    `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`.
 2. **Build the authorization request** with `oauth.NewAuthorizationRequest(redirectUri, scopes)`: the address to send the person to, the redirect address you
    registered, and the scopes you ask for (`Scope` and `Scope.Defaults`; leave them out and the request names none, which the API reads as the
-   two read scopes only; the helpers' default set, which you pass yourself, is read, configuration, paper trading and the two streams,
+   two read scopes only; the helpers' default set, which you pass yourself, is read, configuration, paper trading and the market and trading streams,
    never live trading). It returns `Url`, `State` and `CodeVerifier`. Keep the state and the
    code verifier on your server, in the person's session, **never in the address or the browser**.
 3. **Send the person to the address.** They sign in to TradersPost and approve or refuse.
@@ -73,6 +73,9 @@ token for [Authentication](#authentication): the account of the person who appro
    if those have expired. It stores them **without** the refresh token before it sends it, so none is there to be sent twice, and stores
    the new tokens before it lets the lock go. If the renewal fails, it puts the old token back and never sends it again itself: another
    program, or a restart, may try it once. A program that finds no refresh token signs the person in again.
+8. **Sign the person out** with `oauth.RevokeAsync(token)` and the refresh token: it ends the whole grant, its access tokens and open streams
+   too. Then forget the stored tokens. Given an access token it ends only that one. A token that has expired or was already revoked is no
+   error, so a call that ended without an answer is safe to send again. It cancels no order and closes no position.
 
 The tokens come back as `TokenSet`. The SDK does not store them, does not renew them by itself and does not listen for the
 redirect: your app does, in the way its kind of app does it (a web page, a command line tool on a loopback address, a private-use
@@ -688,24 +691,26 @@ var limitOrder = new CreateOrderInput(symbol: "AAPL", side: OrderSide.Buy, order
 
 ## Streaming
 
-Streaming gives you real-time **quotes, orders and positions** over WebSockets, as typed messages. It speaks the protocol of the
+Streaming gives you real-time **quotes, candlestick bars, orders, positions and app events** (such as signals and trades) over WebSockets, as typed
+messages. It speaks the protocol of the
 [streaming guide](https://docs.traderspost.io/docs/developer-resources/public-api-streaming), and a stream only reads: it never places,
 changes or cancels an order. Decimals are strings, as everywhere in the SDK.
 
-The API has two endpoints, one for market data and one for trading, and the token needs the scope of each one you use:
+The API has three endpoints, for market data, trading and app events, and the token needs the scope of each one you use:
 
 | Endpoint | Carries | Scope |
 |---|---|---|
-| market | `quotes` | `stream:market` |
+| market | `quotes` and `bars` | `stream:market` |
 | trading | `orders` and `positions` | `stream:trading` |
+| events | app events, such as `signals` and `trades` | `stream:events` |
 
 A **session** (`POST /v1/streaming/sessions`) lists the endpoints your token may use with one single-use **ticket** for each, the
 `accounts` it can carry (with the `channels` each may receive) and the `limits` of your plan. The SDK opens a session for every connection,
-connects each socket with its ticket, subscribes, and opens only the sockets your subscriptions need: quotes use the market endpoint,
-orders and positions the trading endpoint. A plan allows a few connections for each endpoint (the `limits` of the session say how many), and
+connects each socket with its ticket, subscribes, and opens only the sockets your subscriptions need: quotes and bars use the market endpoint,
+orders and positions the trading endpoint, app events the events endpoint. A plan allows a few connections for each endpoint (the `limits` of the session say how many), and
 a newer connection beyond that closes the oldest with `4409`.
 
-`client.OpenStream(options)` streams over the platform `ClientWebSocket`: no extra package. It opens one socket per endpoint your subscriptions need: quotes use the market endpoint, and the loop just reads typed messages.
+`client.OpenStream(options)` streams over the platform `ClientWebSocket`: no extra package. It opens one socket per endpoint your subscriptions need: quotes and bars use the market endpoint, and the loop just reads typed messages.
 
 ```csharp
 using TradersPost;
@@ -794,6 +799,22 @@ catch (OperationCanceledException)
 }
 ```
 
+App events arrive on the events endpoint (the token needs `stream:events`). Missed events are not replayed, so read what you need from the REST API after connecting, and drop a repeat by its `event_id`:
+
+```csharp
+await using var stream = client.OpenStream(new StreamOptions { Subscriptions = { StreamSubscription.AppEvents() } });
+
+var seen = new HashSet<string>();
+
+await foreach (var message in stream.ReadAllAsync(cancellation.Token))
+{
+    if (message is AppEventMessage appEvent && seen.Add(appEvent.EventId))
+    {
+        Console.WriteLine($"{appEvent.Type} {appEvent.Event} {appEvent.Data.GetProperty("id").GetString()}");
+    }
+}
+```
+
 `ReadAllAsync` is an `IAsyncEnumerable<StreamMessage>`: the messages arrive in order and the sequence ends when the stream is disposed, when every endpoint has ended, or with a `TradersPostStreamException` (see the close codes below). Cancelling the token you pass ends your loop; dispose the stream to close the sockets. A message type or a field this version does not know is an `UnknownMessage` (or ignored), never an error; `Raw` on any message is the whole JSON. Types such as `OrderEvent` and `StreamState` are open: a value this version does not know is kept in `.Value` and `IsKnown` is false.
 
 A message of a known type that cannot be read (an `order`, `position`, `snapshot` or `account.status` with no valid account: `connection_account_id`, `mode` and `broker_slug` are all required, or a frame that is not JSON) is delivered as an `UnknownMessage` whose `Problem` says why, never as a message with empty ids.
@@ -808,17 +829,30 @@ A subscription names what to watch:
 - `sources` are TradersPost's own market data feeds (`massive`, `traderspost`: the `hello` lists them) for `quotes`. They are not accounts,
   they need no account at all, and naming only `sources` leaves `accounts` out.
 
+- App events take only their channels: an event belongs to your TradersPost account, not to a broker connection, so there are no
+  accounts or symbols.
+
 Every subscription is sent again after each reconnect, so you subscribe once. A subscription over the limits of your plan is refused.
 
 The gateway limits how fast commands may arrive, so the SDK paces what it sends: more than 15 subscriptions take a moment to start (100
 take about 11 seconds), and so they do again after a reconnect. Those already accepted deliver meanwhile.
 
-`StreamSubscription.Quotes(symbols, minInterval: ...)` and `StreamSubscription.Trading(orders: true, positions: true)` build one, and `StreamOptions.Subscriptions` holds them. Change what you receive while it runs with `stream.ModifyAsync(quotes, addSymbols: new[] { "MSFT" })`, `stream.SubscribeAsync`, `stream.UnsubscribeAsync` and `stream.ResyncAsync` (after a gap in `Seq`).
+`StreamSubscription.Quotes(symbols, minInterval: ...)`, `StreamSubscription.Bars(symbols, BarTimeframe._5m, session: BarSessionChoice.Extended)`, `StreamSubscription.Trading(orders: true, positions: true)` and `StreamSubscription.AppEvents()` (channels `signals` and `trades` unless you name others) build one, and `StreamOptions.Subscriptions` holds them. Change what you receive while it runs with `stream.ModifyAsync(quotes, addSymbols: new[] { "MSFT" })`, `stream.SubscribeAsync`, `stream.UnsubscribeAsync` and `stream.ResyncAsync` (after a gap in `Seq`).
+
+### App events
+
+The events endpoint tells you what happens on your account: `signals` as they are received and `trades` as they are done.
+Name the `analytics` channel to hear when your saved Analytics results change. The token needs `stream:events`, which is not among the scopes an OAuth sign-in asks for by default: ask for it. An event names what happened (`type`,
+`event`) and carries the ids to read it with in `data`. New kinds of event and new `event` values are added over time, so pass through or
+ignore what you do not know.
+
+There is no `seq`, snapshot or replay. An event that happens while you are not connected is not sent later: after every connect and
+reconnect, read what you need from the REST API. Now and then an event arrives twice: drop a repeat by its `event_id`.
 
 ### TradersPost Paper accounts
 
-A TradersPost Paper account is an account like any other, and it **streams quotes only**: its `channels` are `["quotes"]`, there is no
-orders or positions stream for it, and naming it for them is refused by the gateway with `insufficient_scope`. A token whose only streamable
+A TradersPost Paper account is an account like any other, and it **streams market data only**: its `channels` are `quotes` and, where its
+market data has them, `bars`, there is no orders or positions stream for it, and naming it for them is refused by the gateway with `validation_failed`. A token whose only streamable
 account is a Paper account (with `stream:market`) therefore gets a **market-only session**: the market endpoint, no trading endpoint. Its
 quotes arrive tagged with the Paper account's id, for `accounts` `"all"` or for its id. `sources` stay available to name TradersPost's own
 feeds. For orders and positions, stream a broker account that carries them (a broker's own paper account works), or poll the REST API
@@ -828,6 +862,43 @@ A subscription to orders or positions on a session with no trading endpoint (the
 carries orders and positions) is never retried: the stream ends at once, without connecting, with an error that says the session has no
 trading endpoint. A token with only `stream:trading` and no account that streams orders or positions has no session at all: the API
 answers `422` `no_streamable_accounts`.
+
+### Live bars
+
+A chart needs the bars there are and the ones that come. Read the first with a `list` of the bars resource, stream the second, and take both
+from the same account or source: the bars of two sources differ.
+
+```csharp
+var chart = new SortedDictionary<DateTimeOffset, Bar>();
+var bars = StreamSubscription.Bars(new[] { "BTC-USD" }, BarTimeframe._5m, accounts: new[] { accountId });
+
+await using var stream = client.OpenStream(new StreamOptions { Subscriptions = { bars } });
+
+await foreach (var update in stream.ReadAllAsync(cancellation.Token))
+{
+    if (update is SubscribedMessage)
+    {
+        // The first connection, and every reconnect: the live bars that arrive meanwhile wait in the queue of the stream.
+        var history = await client.Bars.ListAsync(accountId, "BTC-USD", BarTimeframe._5m);
+        history.Data.ForEach(bar => chart[bar.Time] = bar);
+    }
+    else if (update is BarMessage live)
+    {
+        chart[live.Data.Time] = live.Data;   // forming, then Closed
+    }
+}
+```
+
+`BarMessage.Data` is a `StreamBar`: the `Bar` of `client.Bars.ListAsync` with `Symbol`, `Timeframe`, `Session` and `Closed`.
+
+- Each message carries the whole bar. Replace the one you hold with the same `time`. `closed` is false while the bar is forming.
+- A closed bar can be sent again when the broker corrects it, and a bar of a quiet minute can arrive closed after the next one began. So
+  place bars by `time`.
+- `volume` is null where the source counts none (forex), and can be while a bar is forming.
+- To leave no hole, subscribe first and hold what arrives, then read the history, then merge by `time` and let the live bar win. Do the same
+  after a reconnect, from your last closed bar: missed bars are not sent again.
+- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: an `account.status` (or
+  `source.status`) for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
 
 `StreamSubscription.Quotes(new[] { "AAPL" })` (accounts `all`) delivers quotes tagged with the Paper account, and `HelloMessage.Accounts` lists it with the `quotes` channel. `sources` name TradersPost's own feeds (the ids `HelloMessage.Sources` lists, such as `massive`); naming only `sources` leaves the accounts out:
 
@@ -857,10 +928,10 @@ You read messages; the stream does the rest, for each socket on its own:
 
 Delivery is at most once and there is no replay. After every reconnect the trading stream begins with new **snapshots** of orders and
 positions: replace what you hold with a snapshot, do not merge it (a large state arrives in chunks that share a `seq`). Quotes have no
-snapshots: the next quote replaces the last. Each order and position event carries a `seq` that rises by one for each account and stream,
+snapshots: the next quote replaces the last. Bars have none either: read the ones you missed again. Each order and position event carries a `seq` that rises by one for each account and stream,
 so a `seq` that skips means you missed something: ask for new snapshots.
 
-Each close is reported as a `ClosedMessage` (`Code`, `Reconnecting`, and `Error` when the session or the socket could not be opened: an untrusted certificate, a refused connection). The back-off is `BaseBackoff` (1 s, the least wait: a shorter one is a `TradersPostConfigurationException`), doubling up to `MaxBackoff`, starting over after a connection stayed up for `StableAfter`. One session request opens the tickets of both endpoints, so a connect (or a renewal) of the market and trading sockets together costs one request; a failed renewal waits before it is tried again, and a session whose end is missing or already past is not renewed. Pings, the silence check (`SilenceTimeout`) and the renewal each keep their own time, so an infinite `PingInterval` stops only the pings. After a gap in `Seq`, `ResyncAsync` asks for new snapshots.
+Each close is reported as a `ClosedMessage` (`Code`, `Reconnecting`, and `Error` when the session or the socket could not be opened: an untrusted certificate, a refused connection). The back-off is `BaseBackoff` (1 s, the least wait: a shorter one is a `TradersPostConfigurationException`), doubling up to `MaxBackoff`, starting over after a connection stayed up for `StableAfter`. One session request opens the tickets of every endpoint, so a connect (or a renewal) of several sockets together costs one request; a failed renewal waits before it is tried again, and a session whose end is missing or already past is not renewed. Pings, the silence check (`SilenceTimeout`) and the renewal each keep their own time, so an infinite `PingInterval` stops only the pings. After a gap in `Seq`, `ResyncAsync` asks for new snapshots.
 
 ### Close codes and refusals
 
@@ -869,7 +940,7 @@ Each close is reported as a `ClosedMessage` (`Code`, `Reconnecting`, and `Error`
 | `4403` | access removed (a revoked token, a lost scope) | stops with an error, no retry |
 | `4400` | protocol error | stops with an error, no retry |
 | `4410` | idle: nothing subscribed, or no ping answered | reconnects while you have a subscription there; otherwise ends that endpoint (a new subscribe opens it again, unless it was the last one and the stream has ended) |
-| `4409` | a newer connection of yours replaced this one | stops with an error (both endpoints, when one stream carries both), unless you ask to reconnect: two programs that share a token would otherwise replace each other for ever |
+| `4409` | a newer connection of yours replaced this one | stops with an error (every endpoint, when one stream carries several), unless you ask to reconnect: two programs that share a token would otherwise replace each other for ever |
 | any other (`1006`, `4401`, `4408`, `4429`, `4500`, `4503`, `4509`...) | the connection ended | reconnects with the back-off, new session |
 
 A session the API refuses with any 4xx but 408 and 429 (a revoked token, a missing scope, streaming not enabled, no streamable account),
@@ -887,7 +958,7 @@ A stream ends with a `TradersPostStreamException` only when retrying cannot help
 | `Reason` | `Code` | When | What to do |
 |---|---|---|---|
 | `SessionRefused` | the `code` of the API's problem: `no_streamable_accounts`, `streaming_not_available`, `insufficient_scope`... | the API refused the session (400, 401, 402, 403, 404, 422); `Status` and `RequestId` tell which | Fix the token, the plan or the account |
-| `MissingScope` | `missing_scope` | the session has no endpoint for what you subscribed to (no market endpoint: the token lacks `stream:market`; no trading endpoint: it lacks `stream:trading` or none of its accounts carries orders and positions, as with TradersPost Paper) | Give the token the scope, connect a broker account that streams orders (a broker's own paper account works), or poll over REST. An endpoint only `SubscribeAsync` added ends alone while something else is subscribed |
+| `MissingScope` | `missing_scope` | the session has no endpoint for what you subscribed to (no market endpoint: the token lacks `stream:market`; no trading endpoint: it lacks `stream:trading` or none of its accounts carries orders and positions, as with TradersPost Paper; no events endpoint: the token lacks `stream:events`) | Give the token the scope, connect a broker account that streams orders (a broker's own paper account works), or poll over REST. An endpoint only `SubscribeAsync` added ends alone while something else is subscribed |
 | `AccessRemoved` | `access_removed` | the socket closed with 4403: the token was revoked or lost its scope | Make a new token |
 | `ProtocolError` | `protocol_error` | the socket closed with 4400 | A bug in the client: report it |
 | `Replaced` | `replaced` | the socket closed with 4409: a newer connection replaced this one, and `ReconnectWhenReplaced` is not set | Stop the other program, or leave the stream to it |
@@ -945,10 +1016,11 @@ provider's error; once it has connected, a provider that fails at a reconnect or
 
 Quotes are conflated by design: you get the latest quote of a symbol, not every tick (ticks of one symbol within about 16 ms arrive as the
 latest, and `minInterval` paces them further). Between the socket and your code there is a bounded queue of 1024 messages.
-Orders, positions and snapshots are never dropped silently. A reader that stays far behind is handled by the server, which sends only the latest quote
+Orders, positions, snapshots and closed bars are never dropped silently; an unread forming bar is only ever replaced by a newer state of the same
+bar. A reader that stays far behind is handled by the server, which sends only the latest quote
 of each symbol and, at a backlog of about 2 MiB, closes the socket with `4509`; the stream reconnects and the snapshots bring you up to date.
 
-`QueueCapacity` is the length of the queue (1024 by default). When it is full the stream stops reading the socket (nothing is lost; the server closes a socket that stays behind and the stream reconnects). Set `Backpressure = StreamBackpressure.DropOldest` to drop the oldest waiting quote instead: nothing else is ever dropped, and with no quote waiting it stops reading as above.
+`QueueCapacity` is the length of the queue (1024 by default). When it is full the stream stops reading the socket (nothing is lost; the server closes a socket that stays behind and the stream reconnects). Set `Backpressure = StreamBackpressure.DropOldest` to drop the oldest waiting quote instead, or the oldest forming bar behind which a newer state of the same bar waits: nothing else is ever dropped, a closed bar included, and with neither waiting it stops reading as above.
 
 ### Closing
 
@@ -1081,9 +1153,9 @@ Assert.Equal("Test Account", await new Portfolio(fake).AccountNameAsync());
 The SDK follows [semantic versioning](https://semver.org): a patch release never changes the API. While it is in preview (`0.x`) a
 minor version may change the API, so pin the minor version you use; every release is listed in the releases of the repository.
 
-The API it talks to is versioned in the path (`/v1`), and a new version of this SDK never changes what `/v1` does. `/v1` changes only
-in ways that keep working code working: a new member in an answer and a new value of an enumeration are not breaking changes, so the SDK
-reads them instead of failing.
+The API it talks to is served under `/v1` and is **pre-stable** while its version starts with `0`: a new version of the API can break
+a client, and a new SDK version follows it. A new member in an answer and a new value of an enumeration are never breaking changes: the
+SDK reads them instead of failing.
 
 The enums are open: a value the API adds later is kept as it was sent (`IsKnown` is false) and written back unchanged.
 
