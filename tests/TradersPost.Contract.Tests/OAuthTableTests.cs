@@ -75,6 +75,7 @@ public partial class OAuthTests
                 ("token endpoint", value => new OAuthOptions { TokenEndpoint = value }),
                 ("authorization endpoint", value => new OAuthOptions { AuthorizationEndpoint = value }),
                 ("registration endpoint", value => new OAuthOptions { RegistrationEndpoint = value }),
+                ("revocation endpoint", value => new OAuthOptions { RevocationEndpoint = value }),
                 ("metadata endpoint", value => new OAuthOptions().WithMetadata(new OAuthMetadata { TokenEndpoint = value })),
             };
 
@@ -296,6 +297,7 @@ public partial class OAuthTests
         ["parseCallback"] = "ParseCallback",
         ["exchange"] = "ExchangeAsync",
         ["refresh"] = "RefreshAsync",
+        ["revoke"] = "RevokeAsync",
         ["register"] = "RegisterAsync",
         ["clientMetadataDocumentJson"] = "ToJson",
         ["defaultScopes"] = "Defaults",
@@ -373,6 +375,7 @@ public partial class OAuthTests
         ["write:trading:live"] = "WriteTradingLive",
         ["stream:market"] = "StreamMarket",
         ["stream:trading"] = "StreamTrading",
+        ["stream:events"] = "StreamEvents",
         ["defaults"] = "Defaults",
     };
 
@@ -456,6 +459,7 @@ public partial class OAuthTests
             ["write:trading:live"] = Scope.WriteTradingLive,
             ["stream:market"] = Scope.StreamMarket,
             ["stream:trading"] = Scope.StreamTrading,
+            ["stream:events"] = Scope.StreamEvents,
         };
 
         foreach (var entry in scopes)
@@ -478,6 +482,6 @@ public partial class OAuthTests
         _ = (error.Code, error.Description, error.Status, error.RetryAfter, error.Challenge);
         _ = (OAuthClient.NewCodeVerifier(), OAuthClient.CodeChallenge("v"), OAuthClient.ResourceMetadataUrl(null));
         Assert.Throws<OAuthException>(() => OAuthClient.ParseCallback("https://a.example/cb?code=x&state=s&iss=i", "other", "i"));
-        _ = (typeof(OAuthClient).GetMethod(nameof(OAuthClient.DiscoverAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ProtectedResourceAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ProtectedResourceAtAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.NewAuthorizationRequest)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ExchangeAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.RefreshAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.RegisterAsync)), typeof(OAuthOptions).GetMethod(nameof(OAuthOptions.WithMetadata)), typeof(ClientMetadataDocument).GetMethod(nameof(ClientMetadataDocument.ToJson)));
+        _ = (typeof(OAuthClient).GetMethod(nameof(OAuthClient.DiscoverAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ProtectedResourceAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ProtectedResourceAtAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.NewAuthorizationRequest)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.ExchangeAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.RefreshAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.RevokeAsync)), typeof(OAuthClient).GetMethod(nameof(OAuthClient.RegisterAsync)), typeof(OAuthOptions).GetMethod(nameof(OAuthOptions.WithMetadata)), typeof(ClientMetadataDocument).GetMethod(nameof(ClientMetadataDocument.ToJson)));
     }
 }

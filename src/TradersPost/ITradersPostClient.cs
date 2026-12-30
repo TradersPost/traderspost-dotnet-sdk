@@ -20,6 +20,9 @@ public interface ITradersPostClient : IDisposable
     /// <summary>The operations of the "Account" group of the API.</summary>
     IAccountResource Account { get; }
 
+    /// <summary>The operations of the "Bars" group of the API.</summary>
+    IBarsResource Bars { get; }
+
     /// <summary>The operations of the "Brokers" group of the API.</summary>
     IBrokersResource Brokers { get; }
 

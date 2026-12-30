@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -10,8 +9,8 @@ using System.Threading.Tasks;
 namespace TradersPost.Streaming;
 
 /// <summary>
-/// The queue of <see cref="StreamBackpressure.DropOldest"/>: a full one makes room by dropping the oldest quote that waits, never anything else, and
-/// with no quote waiting it holds the writer back. (A bounded channel of the framework can only drop whatever is oldest.)
+/// The queue of <see cref="StreamBackpressure.DropOldest"/>: a full one makes room by dropping the oldest quote that waits, or the oldest forming bar with
+/// a newer state of the same bar behind it, never anything else, and with neither waiting it holds the writer back. (A bounded channel of the framework can only drop whatever is oldest.)
 /// </summary>
 internal sealed class DropQuotesChannel : Channel<StreamMessage>
 {
@@ -37,6 +36,32 @@ internal sealed class DropQuotesChannel : Channel<StreamMessage>
         this.changed = NewSignal();
         signal.TrySetResult();
     }
+
+    /// <summary>The oldest message that may be lost: something newer replaces it, in the queue or as the message about to join it.</summary>
+    private LinkedListNode<StreamMessage>? Replaceable(StreamMessage? arriving = null)
+    {
+        var newer = new HashSet<object>();
+
+        if (arriving is BarMessage next)
+        {
+            newer.Add(Identity(next));
+        }
+
+        LinkedListNode<StreamMessage>? oldest = null;
+
+        for (var node = this.waiting.Last; node != null; node = node.Previous)
+        {
+            if (node.Value is QuoteMessage || node.Value is BarMessage bar && !newer.Add(Identity(bar)) && !bar.Data.Closed)
+            {
+                oldest = node;
+            }
+        }
+
+        return oldest;
+    }
+
+    /// <summary>What names a bar: two messages with the same one are two states of it.</summary>
+    private static object Identity(BarMessage bar) => (bar.Source.Account?.ConnectionAccountId, bar.Source.SourceId, bar.Data.Symbol, bar.Data.Timeframe, bar.Data.Session, bar.Data.Time, string.Join(' ', bar.Subscriptions));
 
     private sealed class Read : ChannelReader<StreamMessage>
     {
@@ -107,19 +132,12 @@ internal sealed class DropQuotesChannel : Channel<StreamMessage>
 
                 if (this.channel.waiting.Count >= this.channel.capacity)
                 {
-                    var quote = this.channel.waiting.First;
-
-                    while (quote != null && quote.Value is not QuoteMessage)
-                    {
-                        quote = quote.Next;
-                    }
-
-                    if (quote == null)
+                    if (this.channel.Replaceable(item) is not { } replaced)
                     {
                         return false;
                     }
 
-                    this.channel.waiting.Remove(quote);
+                    this.channel.waiting.Remove(replaced);
                 }
 
                 this.channel.waiting.AddLast(item);
@@ -143,7 +161,7 @@ internal sealed class DropQuotesChannel : Channel<StreamMessage>
                         return false;
                     }
 
-                    if (this.channel.waiting.Count < this.channel.capacity || this.channel.waiting.Any(message => message is QuoteMessage))
+                    if (this.channel.waiting.Count < this.channel.capacity || this.channel.Replaceable() != null)
                     {
                         return true;
                     }

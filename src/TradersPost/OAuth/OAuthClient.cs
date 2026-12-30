@@ -16,7 +16,7 @@ namespace TradersPost.OAuth;
 
 /// <summary>
 /// The sign-in of an app that acts for other people (OAuth 2.1, authorization code with PKCE): it builds the authorization request, reads the redirect, trades the code for
-/// tokens and renews them. It needs no token and no <see cref="TradersPostClient"/>: pass the access token it returns as the <see cref="TradersPostClientOptions.Token"/> of a client.
+/// tokens, renews them and revokes them. It needs no token and no <see cref="TradersPostClient"/>: pass the access token it returns as the <see cref="TradersPostClientOptions.Token"/> of a client.
 /// It is safe for concurrent use. It sends no bearer token and follows no redirect: a token request carries a secret and is never repeated at another address.
 /// A refusal of an endpoint is an <see cref="OAuthException"/>; a failure to reach the server is a <see cref="TradersPostConnectionException"/> (a <see cref="TradersPostTimeoutException"/> when it took too long).
 /// </summary>
@@ -55,6 +55,8 @@ public sealed class OAuthClient : IDisposable
 
     private readonly string? registrationEndpoint;
 
+    private readonly string? revocationEndpoint;
+
     private readonly TimeSpan timeout;
 
     private readonly HttpClient httpClient;
@@ -78,6 +80,7 @@ public sealed class OAuthClient : IDisposable
         RequireNotBlank(options.AuthorizationEndpoint, "The authorization endpoint");
         RequireNotBlank(options.TokenEndpoint, "The token endpoint");
         RequireNotBlank(options.RegistrationEndpoint, "The registration endpoint");
+        RequireNotBlank(options.RevocationEndpoint, "The revocation endpoint");
 
         this.baseUrl = (options.BaseUrl == null ? TradersPostClient.DefaultBaseUrl : options.BaseUrl.Trim()).TrimEnd('/');
 
@@ -117,10 +120,12 @@ public sealed class OAuthClient : IDisposable
         this.authorizationEndpoint = options.AuthorizationEndpoint;
         this.tokenEndpoint = options.TokenEndpoint;
         this.registrationEndpoint = options.RegistrationEndpoint;
+        this.revocationEndpoint = options.RevocationEndpoint;
 
         RequireSecureIfSet(this.authorizationEndpoint, "The authorization endpoint");
         RequireSecureIfSet(this.tokenEndpoint, "The token endpoint");
         RequireSecureIfSet(this.registrationEndpoint, "The registration endpoint");
+        RequireSecureIfSet(this.revocationEndpoint, "The revocation endpoint");
 
         if (options.HttpClient != null)
         {
@@ -327,7 +332,7 @@ public sealed class OAuthClient : IDisposable
         request.Content = new ByteArrayContent(stream.ToArray());
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
 
-        var registered = RegisteredClient.From(await this.SendAsync(request, cancellationToken).ConfigureAwait(false));
+        var registered = RegisteredClient.From(await this.SendAsync(request, true, cancellationToken).ConfigureAwait(false));
 
         if (registered.ClientId.Length == 0)
         {
@@ -486,6 +491,27 @@ public sealed class OAuthClient : IDisposable
         return this.TokenAsync(form, refreshToken, CancellationToken.None);
     }
 
+    /// <summary>
+    /// Ends a token, as an app does when the person signs out. Give it the refresh token: that ends the whole grant, its access tokens and open streams too.
+    /// An access token ends alone, and the refresh token keeps working.
+    /// </summary>
+    /// <remarks>A token that has expired, was already revoked or is not known is no error, so after an error that left no answer it is safe to call again.</remarks>
+    /// <param name="token">The refresh token, or an access token.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the server has answered.</returns>
+    public async Task RevokeAsync(string token, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(token))
+        {
+            throw new TradersPostInvalidArgumentException("A revoke needs the token.", nameof(token));
+        }
+
+        var form = new List<KeyValuePair<string, string>> { new KeyValuePair<string, string>("token", token) };
+        using var request = this.ClientRequest(this.revocationEndpoint ?? this.baseUrl + "/oauth/revoke", form);
+
+        await this.SendAsync(request, false, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Releases the <see cref="HttpClient"/> the helpers made (one of your own is left alone).</summary>
     public void Dispose()
     {
@@ -640,9 +666,10 @@ public sealed class OAuthClient : IDisposable
         }
     }
 
-    private async Task<TokenSet> TokenAsync(List<KeyValuePair<string, string>> form, string previousRefresh, CancellationToken cancellationToken)
+    // A form request that proves the client: to the token and to the revocation endpoint.
+    private HttpRequestMessage ClientRequest(string endpoint, List<KeyValuePair<string, string>> form)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, this.tokenEndpoint ?? this.baseUrl + "/oauth/token");
+        var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
 
         switch (this.clientAuth)
         {
@@ -661,7 +688,14 @@ public sealed class OAuthClient : IDisposable
 
         request.Content = new FormUrlEncodedContent(form);
 
-        var answer = await this.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return request;
+    }
+
+    private async Task<TokenSet> TokenAsync(List<KeyValuePair<string, string>> form, string previousRefresh, CancellationToken cancellationToken)
+    {
+        using var request = this.ClientRequest(this.tokenEndpoint ?? this.baseUrl + "/oauth/token", form);
+
+        var answer = await this.SendAsync(request, true, cancellationToken).ConfigureAwait(false);
         var accessToken = OAuthJson.String(answer, "access_token");
 
         if (accessToken.Length == 0)
@@ -708,11 +742,12 @@ public sealed class OAuthClient : IDisposable
 
         using var request = new HttpRequestMessage(HttpMethod.Get, target);
 
-        return await this.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return await this.SendAsync(request, true, cancellationToken).ConfigureAwait(false);
     }
 
     // Sends the request without a bearer token and reads an answer of 2xx as a JSON object and any other as an OAuthException.
-    private async Task<JsonElement> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    // Without readsSuccess the status is the whole answer: the body of a 2xx is not read, and the element is undefined.
+    private async Task<JsonElement> SendAsync(HttpRequestMessage request, bool readsSuccess, CancellationToken cancellationToken)
     {
         // Host and port only: an address never gets to print its user information.
         var host = request.RequestUri!.Authority;
@@ -733,6 +768,11 @@ public sealed class OAuthClient : IDisposable
         try
         {
             using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
+
+            if (!readsSuccess && response.IsSuccessStatusCode)
+            {
+                return default;
+            }
 
             status = (int)response.StatusCode;
             retryAfter = FirstHeader(response, "Retry-After");

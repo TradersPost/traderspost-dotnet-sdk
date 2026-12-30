@@ -8,14 +8,17 @@ using TradersPost.Model;
 
 namespace TradersPost.Streaming;
 
-/// <summary>The endpoint of a stream: market data (<c>quotes</c>) or trading (<c>orders</c> and <c>positions</c>).</summary>
+/// <summary>The endpoint of a stream: market data (<c>quotes</c> and <c>bars</c>), trading (<c>orders</c> and <c>positions</c>) or app events (such as <c>signals</c> and <c>trades</c>).</summary>
 public enum StreamEndpoint
 {
-    /// <summary>Quotes.</summary>
+    /// <summary>Quotes and bars.</summary>
     Market,
 
     /// <summary>Orders and positions.</summary>
     Trading,
+
+    /// <summary>App events of the TradersPost account.</summary>
+    Events,
 }
 
 /// <summary>
@@ -45,7 +48,7 @@ public sealed record StreamAccountKey(string ConnectionAccountId, TradingMode Mo
 /// <param name="Channels">The channels.</param>
 public sealed record StreamAccountInfo(StreamAccountKey Account, IReadOnlyList<StreamChannel> Channels);
 
-/// <summary>Where a quote came from: an account, or a market data source (<see cref="SourceId"/>).</summary>
+/// <summary>Where a quote or a bar came from: an account, or a market data source (<see cref="SourceId"/>).</summary>
 /// <param name="Account">The account, null for a market data source.</param>
 /// <param name="SourceId">The id of the market data source (<c>massive</c>), null for an account.</param>
 public sealed record StreamQuoteSource(StreamAccountKey? Account, string? SourceId);
@@ -83,6 +86,12 @@ public sealed record PongMessage(StreamEndpoint Endpoint, JsonElement Raw, strin
 /// <summary>The latest quote of a symbol (conflated), with where it came from.</summary>
 public sealed record QuoteMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamQuoteSource Source, Quote Data) : StreamMessage(Endpoint, Raw);
 
+/// <summary>
+/// A candlestick bar, forming or closed, with where it came from. It is the whole bar: replace the one you hold with the same time. A closed bar can be sent
+/// again, corrected. Bars missed while disconnected are not sent again: read them with <c>client.Bars</c> after a <see cref="SubscribedMessage"/>.
+/// </summary>
+public sealed record BarMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamQuoteSource Source, StreamBar Data) : StreamMessage(Endpoint, Raw);
+
 /// <summary>The complete order after a change, in the shape REST uses.</summary>
 public sealed record OrderMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamAccountKey Account, long Seq, OrderEvent Event, Order Data) : StreamMessage(Endpoint, Raw)
 {
@@ -105,7 +114,7 @@ public sealed record PositionMessage(StreamEndpoint Endpoint, JsonElement Raw, I
 /// <summary>The whole state of the orders or the positions of an account (or a chunk of it: it is whole when <see cref="Parts"/> chunks arrived). Replace what you hold.</summary>
 public sealed record SnapshotMessage(StreamEndpoint Endpoint, JsonElement Raw, string SubscriptionId, StreamAccountKey Account, string Stream, long Seq, DateTimeOffset? AsOf, SnapshotReason Reason, int Part, int Parts, IReadOnlyList<Order> Orders, IReadOnlyList<Position> Positions) : StreamMessage(Endpoint, Raw);
 
-/// <summary>One broker's quote, orders or positions connection changed state. A failing broker never closes the socket.</summary>
+/// <summary>One broker's quotes, bars, orders or positions connection changed state. A failing broker never closes the socket.</summary>
 public sealed record AccountStatusMessage(StreamEndpoint Endpoint, JsonElement Raw, StreamAccountKey Account, StreamChannel Channel, StreamState State, StreamFailureReason? Reason) : StreamMessage(Endpoint, Raw)
 {
     /// <summary>When the channel entered this state, when the server says.</summary>
@@ -143,6 +152,22 @@ public sealed record ClosedMessage(StreamEndpoint Endpoint, JsonElement Raw, int
     /// <summary>What failed, when the session could not be opened or the socket could not connect (an untrusted certificate, a refused connection, or a session with no address for an endpoint that ended alone); null for a socket that was closed.</summary>
     public Exception? Error { get; init; }
 }
+
+/// <summary>
+/// Something that happened on your TradersPost account (a signal received, a trade done), on the events endpoint. <see cref="StreamMessage.Type"/>,
+/// <see cref="Stream"/> and <see cref="Event"/> are open: new kinds and values are added over time. Missed events are not replayed, so read
+/// what you need from the REST API after connecting, and drop a repeat by its <see cref="EventId"/>.
+/// </summary>
+/// <param name="Endpoint">The endpoint the message arrived on.</param>
+/// <param name="Raw">The JSON of the message.</param>
+/// <param name="Subscriptions">The ids of the subscriptions it matched.</param>
+/// <param name="Stream">The channel (<c>signals</c>, <c>trades</c>).</param>
+/// <param name="Event">What happened (<c>created</c>, <c>submitted</c>, <c>rejected</c>...).</param>
+/// <param name="EventId">The id of the event, the same when it is delivered again.</param>
+/// <param name="AccountId">The id of the TradersPost account.</param>
+/// <param name="OccurredAt">When it happened.</param>
+/// <param name="Data">The JSON object with the ids to read it with, unknown keys included.</param>
+public sealed record AppEventMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, string Stream, string Event, string EventId, string AccountId, DateTimeOffset OccurredAt, JsonElement Data) : StreamMessage(Endpoint, Raw);
 
 /// <summary>
 /// A message of a type this version does not know, or one it could not read: <see cref="StreamMessage.Raw"/> has it whole. <see cref="Problem"/> is null for a type that
@@ -189,6 +214,8 @@ internal static class StreamParser
                 return new PongMessage(endpoint, raw, Str(raw, "id"));
             case "quote":
                 return new QuoteMessage(endpoint, raw, Strings(raw, "subscriptions"), Source(raw.GetProperty("source")), Model<Quote>(raw.GetProperty("data")));
+            case "bar":
+                return new BarMessage(endpoint, raw, Strings(raw, "subscriptions"), Source(raw.GetProperty("source")), Bar(raw.GetProperty("data")));
             case "order":
                 return new OrderMessage(endpoint, raw, Strings(raw, "subscriptions"), Key(raw), Long(raw, "seq") ?? 0, new OrderEvent(Str(raw, "event") ?? string.Empty), Model<Order>(raw.GetProperty("data")));
             case "position":
@@ -211,8 +238,19 @@ internal static class StreamParser
             case "goodbye":
                 return new GoodbyeMessage(endpoint, raw, new GoodbyeReason(Str(raw, "reason") ?? string.Empty), Long(raw, "reconnect_after_ms") is { } after ? TimeSpan.FromMilliseconds(Math.Min(after, int.MaxValue)) : null);
             default:
-                return null;
+                return AppEvent(endpoint, raw);
         }
+    }
+
+    // Known by its shape, not by a list of types: a new kind of app event is read with no change here.
+    private static AppEventMessage? AppEvent(StreamEndpoint endpoint, JsonElement raw)
+    {
+        if (Str(raw, "event_id") is not { } eventId || Str(raw, "stream") is not { } stream || Str(raw, "event") is not { } name || Str(raw, "account_id") is not { } accountId || Time(raw, "occurred_at") is not { } occurredAt || !raw.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        return new AppEventMessage(endpoint, raw, Strings(raw, "subscriptions"), stream, name, eventId, accountId, occurredAt, data);
     }
 
     private static StreamFailureReason? Why(string? reason)
@@ -229,6 +267,9 @@ internal static class StreamParser
     {
         return Newtonsoft.Json.JsonConvert.DeserializeObject<T>(element.GetRawText(), Transport.Settings) ?? throw new JsonException("The message has no " + typeof(T).Name + ".");
     }
+
+    // The constructors refuse what is missing.
+    private static StreamBar Bar(JsonElement bar) => new StreamBar(Str(bar, "symbol")!, new BarTimeframe(Str(bar, "timeframe")!), new BarList.SessionEnum(Str(bar, "session")!), Time(bar, "time") ?? throw new FormatException("The bar has no time."), Str(bar, "open")!, Str(bar, "high")!, Str(bar, "low")!, Str(bar, "close")!, Str(bar, "volume"), bar.GetProperty("closed").GetBoolean());
 
     private static string? Str(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 

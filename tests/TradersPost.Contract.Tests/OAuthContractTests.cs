@@ -146,6 +146,51 @@ public class OAuthContractTests
     }
 
     [SkippableFact]
+    public async Task RevokingARefreshTokenEndsItsGrant()
+    {
+        var baseUrl = BaseUrl();
+        Reset(baseUrl);
+
+        using var helpers = Helpers(baseUrl, new OAuthOptions { ClientId = "contract-public" });
+        var token = (await helpers.RefreshAsync("contract-rot-csharp-revoke.0")).RefreshToken;
+
+        // The second call is the one an app makes that got no answer to the first.
+        await helpers.RevokeAsync(token);
+        await helpers.RevokeAsync(token);
+
+        var sent = BodiesTo(baseUrl, "/oauth/revoke");
+
+        Assert.Equal(2, sent.Count);
+        Assert.Equal("token=contract-rot-csharp-revoke.1&client_id=contract-public", sent[0]);
+
+        foreach (var call in new Func<Task>[] { () => helpers.RefreshAsync(token), () => helpers.RevokeAsync("contract-other-client") })
+        {
+            var refusal = await Assert.ThrowsAsync<OAuthException>(call);
+
+            Assert.Equal("invalid_grant", refusal.Code);
+            Assert.Equal(400, refusal.Status);
+        }
+    }
+
+    [SkippableFact]
+    public async Task AConfidentialAppRevokesWithItsSecret()
+    {
+        var baseUrl = BaseUrl();
+
+        foreach (var method in new[] { ClientAuthMethod.ClientSecretPost, ClientAuthMethod.ClientSecretBasic })
+        {
+            using var good = Helpers(baseUrl, new OAuthOptions { ClientId = "contract-confidential", ClientSecret = "contract-secret", ClientAuth = method });
+            await good.RevokeAsync("contract-refresh");
+
+            using var wrong = Helpers(baseUrl, new OAuthOptions { ClientId = "contract-confidential", ClientSecret = "wrong", ClientAuth = method });
+            var refusal = await Assert.ThrowsAsync<OAuthException>(() => wrong.RevokeAsync("contract-refresh"));
+
+            Assert.Equal("invalid_client", refusal.Code);
+            Assert.Equal(401, refusal.Status);
+        }
+    }
+
+    [SkippableFact]
     public async Task RegisteringAnAppAndReadingTheProtectedResource()
     {
         var baseUrl = BaseUrl();

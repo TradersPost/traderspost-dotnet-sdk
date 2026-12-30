@@ -25,6 +25,10 @@ public class StreamTests
 
     private const string Quote = """{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"data":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"},"new_field":1}""";
 
+    private static string Bar(string timeframe, string time, string close, bool closed = false) =>
+        """{"type":"bar","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"source":"massive"},"data":{"symbol":"AAPL","timeframe":"%TIMEFRAME%","session":"regular","time":"2026-01-02T%TIME%:00Z","open":"189.10","high":"189.40","low":"189.00","close":"%CLOSE%","volume":null,"closed":%CLOSED%}}"""
+            .Replace("%TIMEFRAME%", timeframe).Replace("%TIME%", time).Replace("%CLOSE%", close).Replace("%CLOSED%", closed ? "true" : "false");
+
     private static readonly DateTimeOffset Start = new DateTimeOffset(2026, 1, 2, 15, 4, 5, TimeSpan.Zero);
 
     [Fact]
@@ -653,6 +657,118 @@ public class StreamTests
             Assert.True(await messages.MoveNextAsync());
             Assert.IsType<OrderMessage>(messages.Current);
         }
+    }
+
+    [Fact]
+    public async Task DropOldestDropsAFormingBarOnlyForANewerStateOfTheSameBar()
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(options =>
+        {
+            options.QueueCapacity = 4;
+            options.Backpressure = StreamBackpressure.DropOldest;
+        }, StreamSubscription.Bars(new[] { "AAPL" }, BarTimeframe._1m));
+        await using var messages = stream.ReadAllAsync().GetAsyncEnumerator();
+        var first = messages.MoveNextAsync().AsTask();
+        var socket = await rig.Gateway.Next();
+        socket.Push(Hello);
+        Assert.True(await first);
+
+        socket.Push(Bar("1m", "15:04", "1"));
+        socket.Push(Bar("1m", "15:04", "2"));
+        socket.Push(Bar("1m", "15:04", "3", closed: true));
+        socket.Push(Bar("1m", "15:05", "4"));
+        socket.Push(Bar("5m", "15:05", "5"));
+        socket.Push(Bar("1m", "15:05", "6"));
+        socket.Push(Bar("5m", "15:10", "7"));
+
+        // Every bar that waits is the last state of its own, or closed: the first of these waits for room, the second stays on the socket.
+        socket.Push(Bar("1m", "15:04", "8", closed: true));
+        socket.Push(Bar("1m", "15:06", "9"));
+        await Rig.Until(() => socket.Backlog == 1);
+        await rig.Settle();
+
+        var closes = new List<string>();
+
+        while (closes.Count < 6)
+        {
+            Assert.True(await messages.MoveNextAsync());
+            closes.Add(Assert.IsType<BarMessage>(messages.Current).Data.Close);
+        }
+
+        Assert.Equal(new[] { "3", "5", "6", "7", "8", "9" }, closes);
+    }
+
+    [Fact]
+    public async Task BarsAreSubscribedToWithTheirTimeframeAndSessionAndAgainAfterAReconnect()
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(StreamSubscription.Bars(new[] { "AAPL" }, BarTimeframe._5m, BarSessionChoice.Extended, accounts: new[] { "a1" }));
+        var messages = rig.Read(stream);
+
+        for (var connection = 1; connection <= 2; connection++)
+        {
+            var socket = await rig.Gateway.Next();
+            Assert.Equal("market-ticket-" + connection, socket.Ticket);
+            socket.Push(Hello);
+            var subscribe = JsonDocument.Parse(await socket.NextSent()).RootElement;
+            Assert.Equal("""["bars"]""", subscribe.GetProperty("channels").GetRawText());
+            Assert.Equal("""["AAPL"]""", subscribe.GetProperty("symbols").GetRawText());
+            Assert.Equal("""["a1"]""", subscribe.GetProperty("accounts").GetRawText());
+            Assert.Equal("5m", subscribe.GetProperty("timeframe").GetString());
+            Assert.Equal("extended", subscribe.GetProperty("session").GetString());
+
+            if (connection == 1)
+            {
+                socket.Close(1006);
+                Assert.True(Assert.IsType<ClosedMessage>(await messages.Skip(typeof(HelloMessage)).Next()).Reconnecting);
+                await rig.Settle();
+                rig.Clock.Advance(TimeSpan.FromSeconds(10));
+            }
+        }
+    }
+
+    [Fact]
+    public void ABarsSubscriptionNeedsSymbolsAndATimeframe()
+    {
+        Assert.Throws<TradersPostInvalidArgumentException>(() => StreamSubscription.Bars(Array.Empty<string>(), "1m"));
+        Assert.Throws<TradersPostInvalidArgumentException>(() => StreamSubscription.Bars(null!, "1m"));
+        Assert.Throws<TradersPostInvalidArgumentException>(() => StreamSubscription.Bars(new[] { "AAPL" }, default));
+    }
+
+    [Fact]
+    public async Task ABarIsTheRestBarWithItsSeriesAndOneWithoutItsDataIsUnknown()
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(StreamSubscription.Bars(new[] { "AAPL" }, "1m"));
+        var messages = rig.Read(stream);
+        var socket = await rig.Gateway.Next();
+        socket.Push(Hello);
+        socket.Push(Bar("1m", "15:04", "189.20"));
+        socket.Push(Bar("2m", "15:04", "189.20", closed: true).Replace("regular", "overnight"));
+        socket.Push(Bar("1m", "15:04", "189.20").Replace("\"open\":\"189.10\",", string.Empty));
+        socket.Push(Bar("1m", "15:04", "189.20").Replace(",\"closed\":false", string.Empty));
+
+        var message = Assert.IsType<BarMessage>(await messages.Skip(typeof(HelloMessage)).Next());
+        Assert.Equal("massive", message.Source.SourceId);
+        Assert.Equal("sub_1", Assert.Single(message.Subscriptions));
+        TradersPost.Model.Bar asInRest = message.Data;
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 0, TimeSpan.Zero), asInRest.Time);
+        Assert.Equal(new[] { "189.10", "189.40", "189.00", "189.20" }, new[] { asInRest.Open, asInRest.High, asInRest.Low, asInRest.Close });
+        Assert.Null(asInRest.Volume);
+        Assert.Equal("AAPL", message.Data.Symbol);
+        Assert.Equal(BarTimeframe._1m, message.Data.Timeframe);
+        Assert.Equal(BarList.SessionEnum.Regular, message.Data.Session);
+        Assert.False(message.Data.Closed);
+
+        var json = JsonDocument.Parse(JsonSerializer.Serialize(message.Data)).RootElement;
+        Assert.Equal("1m 189.20 False", $"{json.GetProperty("timeframe")} {json.GetProperty("close")} {json.GetProperty("closed")}");
+        Assert.Equal(message.Data.ToJson(), JsonSerializer.Deserialize<StreamBar>(message.Data.ToJson())!.ToJson());
+
+        var later = Assert.IsType<BarMessage>(await messages.Next()).Data;
+        Assert.Equal("2m overnight True", $"{later.Timeframe} {later.Session} {later.Closed}"); // a value from the future is kept
+        Assert.NotNull(Assert.IsType<UnknownMessage>(await messages.Next()).Problem);
+        Assert.NotNull(Assert.IsType<UnknownMessage>(await messages.Next()).Problem);
     }
 
     [Fact]
@@ -1420,6 +1536,91 @@ public class StreamTests
         Assert.Equal(StreamFailureReason.Upstream, status.Reason);
     }
 
+    private const string TradeEvent = """{"type":"trade","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"trades","event":"submitted","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","subscription_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","strategy_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2","status":"submitted"}}""";
+
+    private const string SignalEvent = """{"type":"signal","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"signals","event":"created","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d38","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","webhook_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2"}}""";
+
+    private const string NewKindEvent = """{"type":"strategy","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"strategies","event":"paused","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d39","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","reason":{"code":"new"}}}""";
+
+    private const string EventsHello = """{"type":"hello","ts":"2026-01-02T15:04:06Z","protocol":"traderspost.stream.v1","session_id":"ses_1","expires_at":"2026-01-02T15:19:06Z","heartbeat_interval_ms":25000,"accounts":[],"sources":[]}""";
+
+    [Fact]
+    public async Task AppEventsComeFromTheEventsEndpointAsOneTypedMessageWhateverTheirKind()
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(StreamSubscription.AppEvents());
+        var messages = rig.Read(stream);
+        var socket = await rig.Gateway.Next();
+        Assert.Equal("wss://stream.example.test/stream/events", socket.Url.ToString());
+        Assert.Equal("events-ticket-1", socket.Ticket);
+
+        socket.Push(EventsHello);
+        var subscribe = JsonDocument.Parse(await socket.NextSent()).RootElement;
+        Assert.Equal(new[] { "op", "id", "channels" }, subscribe.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal("subscribe", subscribe.GetProperty("op").GetString());
+        Assert.Equal(new[] { "signals", "trades" }, subscribe.GetProperty("channels").EnumerateArray().Select(item => item.GetString()).ToArray());
+
+        socket.Push(TradeEvent);
+        socket.Push(SignalEvent);
+        socket.Push(NewKindEvent);
+        socket.Push("""{"type":"strategy","stream":"strategies","event":"paused","data":{}}""");
+
+        var trade = Assert.IsType<AppEventMessage>(await messages.Skip(typeof(HelloMessage)).Next());
+        Assert.Equal(StreamEndpoint.Events, trade.Endpoint);
+        Assert.Equal("trade", trade.Type);
+        Assert.Equal("trades", trade.Stream);
+        Assert.Equal("submitted", trade.Event);
+        Assert.Equal("01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37", trade.EventId);
+        Assert.Equal("0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21", trade.AccountId);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 5, TimeSpan.Zero), trade.OccurredAt);
+        Assert.Equal("submitted", trade.Data.GetProperty("status").GetString());
+        Assert.Equal("s1", Assert.Single(trade.Subscriptions));
+        Assert.NotNull(trade.Timestamp);
+        var signal = Assert.IsType<AppEventMessage>(await messages.Next());
+        Assert.Equal("created", signal.Event);
+        Assert.Equal("2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2", signal.Data.GetProperty("webhook_id").GetString());
+        var added = Assert.IsType<AppEventMessage>(await messages.Next());
+        Assert.Equal("strategy", added.Type);
+        Assert.Equal("strategies", added.Stream);
+        Assert.Equal("new", added.Data.GetProperty("reason").GetProperty("code").GetString());
+        Assert.IsType<UnknownMessage>(await messages.Next());
+    }
+
+    [Fact]
+    public async Task AnAppEventsSubscriptionSendsTheChannelsItNamesEvenOnesThisVersionDoesNotKnow()
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(StreamSubscription.AppEvents(new[] { "strategies" }));
+        var messages = rig.Read(stream);
+        var socket = await rig.Gateway.Next();
+        socket.Push(EventsHello);
+
+        var subscribe = JsonDocument.Parse(await socket.NextSent()).RootElement;
+        Assert.Equal("strategies", Assert.Single(subscribe.GetProperty("channels").EnumerateArray()).GetString());
+        Assert.Throws<TradersPostInvalidArgumentException>(() => StreamSubscription.AppEvents(Array.Empty<string>()));
+    }
+
+    [Fact]
+    public async Task ASessionWithNoEventsEndpointSaysTheTokenNeedsTheScope()
+    {
+        var rig = new Rig { EventsEndpoint = false };
+        await using var stream = rig.Open(StreamSubscription.AppEvents());
+        var messages = rig.Read(stream);
+
+        var error = await Assert.ThrowsAsync<TradersPostStreamException>(async () =>
+        {
+            while (true)
+            {
+                await messages.Next();
+            }
+        });
+
+        Assert.Equal(StreamEndpoint.Events, error.Endpoint);
+        Assert.Equal(StreamEndReason.MissingScope, error.Reason);
+        Assert.Contains("stream:events", error.Message);
+        Assert.Equal(0, rig.Gateway.Count);
+    }
+
     [Fact]
     public async Task APaperOnlySessionWithAMarketEndpointOnlyStreamsQuotesForAllAccountsTaggedWithThePaperAccount()
     {
@@ -1496,7 +1697,7 @@ public class StreamTests
         Assert.Equal(StreamEndpoint.Trading, error.Endpoint);
         Assert.Equal(StreamEndReason.MissingScope, error.Reason);
         Assert.Contains("no trading endpoint", error.Message);
-        Assert.Contains("TradersPost Paper carries quotes only", error.Message);
+        Assert.Contains("TradersPost Paper carries quotes and bars only", error.Message);
         Assert.Equal(1, rig.Calls);
         Assert.Equal(0, rig.Gateway.Count);
     }
@@ -1577,6 +1778,19 @@ public class StreamTests
                 facts["bid"] = quote.Data.Bid;
                 facts["ask"] = quote.Data.Ask;
                 facts["broker_slug"] = quote.Source.Account?.BrokerSlug;
+                break;
+            case BarMessage bar:
+                facts["symbol"] = bar.Data.Symbol;
+                facts["timeframe"] = bar.Data.Timeframe.Value;
+                facts["session"] = bar.Data.Session.Value;
+                facts["time"] = bar.Data.Time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+                facts["open"] = bar.Data.Open;
+                facts["high"] = bar.Data.High;
+                facts["low"] = bar.Data.Low;
+                facts["close"] = bar.Data.Close;
+                facts["volume"] = bar.Data.Volume;
+                facts["closed"] = bar.Data.Closed;
+                facts["broker_slug"] = bar.Source.Account?.BrokerSlug;
                 break;
             case AccountStatusMessage status:
                 facts["state"] = status.State.Value;
@@ -2971,6 +3185,9 @@ public class StreamTests
         /// <summary>False for a session with no trading endpoint, as for a token whose only account is TradersPost Paper (it lists that account with the quotes channel only).</summary>
         public bool TradingEndpoint { get; set; } = true;
 
+        /// <summary>False for a session with no events endpoint, as for a token without <c>stream:events</c>.</summary>
+        public bool EventsEndpoint { get; set; } = true;
+
         public int Sessions => Volatile.Read(ref this.sessions);
 
         /// <summary>The requests that opened (or tried to open) a session.</summary>
@@ -3025,7 +3242,8 @@ public class StreamTests
 
                 var trading = this.TradingEndpoint ? ",\"trading\":{\"url\":\"wss://stream.example.test/stream/trading\",\"ticket\":\"trading-ticket-%N%\",\"expires_at\":\"2026-01-02T15:05:05Z\"}" : string.Empty;
                 var accounts = this.TradingEndpoint ? "[]" : "[{\"connection_account_id\":\"7e2b1c40-5a9d-4f6e-8c13-2d0a9b7e5f61\",\"mode\":\"paper\",\"broker_slug\":\"traderspost\",\"platform_broker_slug\":\"massive\",\"channels\":[\"quotes\"]}]";
-                var json = "{\"subprotocol\":\"traderspost.v1\",\"endpoints\":{\"market\":{\"url\":\"wss://stream.example.test/stream/market\",\"ticket\":\"market-ticket-%N%\",\"expires_at\":\"2026-01-02T15:05:05Z\"}" + trading + "},\"accounts\":" + accounts + ",\"limits\":{\"max_connections\":2,\"max_subscriptions\":25,\"max_symbols\":100,\"max_message_bytes\":16384}}";
+                var events = this.EventsEndpoint ? ",\"events\":{\"url\":\"wss://stream.example.test/stream/events\",\"ticket\":\"events-ticket-%N%\",\"expires_at\":\"2026-01-02T15:05:05Z\"}" : string.Empty;
+                var json = "{\"subprotocol\":\"traderspost.v1\",\"endpoints\":{\"market\":{\"url\":\"wss://stream.example.test/stream/market\",\"ticket\":\"market-ticket-%N%\",\"expires_at\":\"2026-01-02T15:05:05Z\"}" + trading + events + "},\"accounts\":" + accounts + ",\"limits\":{\"max_connections\":2,\"max_subscriptions\":25,\"max_symbols\":100,\"max_message_bytes\":16384}}";
 
                 return Task.FromResult(Newtonsoft.Json.JsonConvert.DeserializeObject<StreamingSession>(
                     json.Replace("%N%", number.ToString()),
