@@ -35,6 +35,9 @@ public class TradersPostClient : ITradersPostClient
     public virtual IAccountResource Account { get; }
 
     /// <inheritdoc/>
+    public virtual IAnalyticsResource Analytics { get; }
+
+    /// <inheritdoc/>
     public virtual IBarsResource Bars { get; }
 
     /// <inheritdoc/>
@@ -45,6 +48,9 @@ public class TradersPostClient : ITradersPostClient
 
     /// <inheritdoc/>
     public virtual IConnectionsResource Connections { get; }
+
+    /// <inheritdoc/>
+    public virtual IMarketResource Market { get; }
 
     /// <inheritdoc/>
     public virtual IOptionsResource Options { get; }
@@ -60,6 +66,9 @@ public class TradersPostClient : ITradersPostClient
 
     /// <inheritdoc/>
     public virtual ISignalsResource Signals { get; }
+
+    /// <inheritdoc/>
+    public virtual IStocksResource Stocks { get; }
 
     /// <inheritdoc/>
     public virtual IStrategiesResource Strategies { get; }
@@ -225,15 +234,18 @@ public class TradersPostClient : ITradersPostClient
         var transport = new Transport(apiClient, requireIdempotencyKey: options.RequireIdempotencyKey, tokenProvider: options.TokenProvider, ownsConnections: apiClient.OwnsConnections);
 
         this.Account = new AccountResource(new AccountApi(transport, transport, configuration));
+        this.Analytics = new AnalyticsResource(new AnalyticsApi(transport, transport, configuration));
         this.Bars = new BarsResource(new BarsApi(transport, transport, configuration));
         this.Brokers = new BrokersResource(new BrokersApi(transport, transport, configuration));
         this.ConnectionAccounts = new ConnectionAccountsResource(new ConnectionAccountsApi(transport, transport, configuration));
         this.Connections = new ConnectionsResource(new ConnectionsApi(transport, transport, configuration));
+        this.Market = new MarketResource(new MarketApi(transport, transport, configuration));
         this.Options = new OptionsResource(new OptionsApi(transport, transport, configuration));
         this.Orders = new OrdersResource(new OrdersApi(transport, transport, configuration));
         this.Positions = new PositionsResource(new PositionsApi(transport, transport, configuration));
         this.Quotes = new QuotesResource(new QuotesApi(transport, transport, configuration));
         this.Signals = new SignalsResource(new SignalsApi(transport, transport, configuration));
+        this.Stocks = new StocksResource(new StocksApi(transport, transport, configuration));
         this.Strategies = new StrategiesResource(new StrategiesApi(transport, transport, configuration));
         this.Streaming = new StreamingResource(new StreamingApi(transport, transport, configuration));
         this.Subscriptions = new SubscriptionsResource(new SubscriptionsApi(transport, transport, configuration));

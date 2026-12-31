@@ -40,6 +40,9 @@ public readonly struct TokenScope : IEquatable<TokenScope>
     /// <summary>The value <c>read:trading</c>.</summary>
     public static readonly TokenScope Readtrading = new TokenScope("read:trading");
 
+    /// <summary>The value <c>read:analytics</c>.</summary>
+    public static readonly TokenScope Readanalytics = new TokenScope("read:analytics");
+
     /// <summary>The value <c>write:config</c>.</summary>
     public static readonly TokenScope Writeconfig = new TokenScope("write:config");
 
@@ -58,7 +61,7 @@ public readonly struct TokenScope : IEquatable<TokenScope>
     /// <summary>The value <c>stream:events</c>.</summary>
     public static readonly TokenScope Streamevents = new TokenScope("stream:events");
 
-    private static readonly string[] KnownValues = new string[] { "read:account", "read:trading", "write:config", "write:trading:paper", "write:trading:live", "stream:market", "stream:trading", "stream:events" };
+    private static readonly string[] KnownValues = new string[] { "read:account", "read:trading", "read:analytics", "write:config", "write:trading:paper", "write:trading:live", "stream:market", "stream:trading", "stream:events" };
 
     private readonly string? text;
 

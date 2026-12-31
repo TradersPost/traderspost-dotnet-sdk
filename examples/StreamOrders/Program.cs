@@ -17,13 +17,13 @@ try
         switch (message)
         {
             case SnapshotMessage snapshot:
-                Console.WriteLine($"snapshot of {snapshot.Orders.Count} orders and {snapshot.Positions.Count} positions ({snapshot.Reason})");
+                Console.WriteLine($"snapshot of {snapshot.Data.Orders.Count} orders and {snapshot.Data.Positions.Count} positions ({snapshot.Reason})");
                 break;
             case OrderMessage update:
-                Console.WriteLine($"{update.Event} {update.Data.Symbol} {update.Data.Status} {update.Data.FilledQuantity}");
+                Console.WriteLine($"{update.Event} {update.Data.Order.Symbol} {update.Data.Order.Status} {update.Data.Order.FilledQuantity}");
                 break;
             case PositionMessage position:
-                Console.WriteLine($"position {position.Data.Symbol} {position.Data.Quantity}");
+                Console.WriteLine($"position {position.Data.Position.Symbol} {position.Data.Position.Quantity}");
                 break;
             case ClosedMessage closed:
                 // The stream reconnects by itself and sends a new snapshot: replace what you hold.

@@ -370,6 +370,7 @@ public partial class OAuthTests
     {
         ["read:account"] = "ReadAccount",
         ["read:trading"] = "ReadTrading",
+        ["read:analytics"] = "ReadAnalytics",
         ["write:config"] = "WriteConfig",
         ["write:trading:paper"] = "WriteTradingPaper",
         ["write:trading:live"] = "WriteTradingLive",
@@ -454,6 +455,7 @@ public partial class OAuthTests
         {
             ["read:account"] = Scope.ReadAccount,
             ["read:trading"] = Scope.ReadTrading,
+            ["read:analytics"] = Scope.ReadAnalytics,
             ["write:config"] = Scope.WriteConfig,
             ["write:trading:paper"] = Scope.WriteTradingPaper,
             ["write:trading:live"] = Scope.WriteTradingLive,

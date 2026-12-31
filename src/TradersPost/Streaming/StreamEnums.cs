@@ -4,7 +4,7 @@ using System;
 
 namespace TradersPost.Streaming;
 
-/// <summary>The health of one upstream connection (<c>account.status</c>, <c>source.status</c>). Open: a value this version does not know is kept as the API sent it (<see cref="Value"/>, <see cref="IsKnown"/> is false).</summary>
+/// <summary>How the upstream of a channel stands (<c>status</c> messages). Open: a value this version does not know is kept as the API sent it (<see cref="Value"/>, <see cref="IsKnown"/> is false).</summary>
 public readonly struct StreamState : IEquatable<StreamState>
 {
     /// <summary>The value <c>connecting</c>.</summary>

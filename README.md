@@ -8,7 +8,7 @@ read and change your account, strategies, subscriptions, orders and positions fr
 | Package | NuGet package `TradersPost` (assembly and root namespace `TradersPost`) |
 | Requires | .NET 8 or newer; built and tested on .NET 8, 9 and 10 |
 | API | `https://api.traderspost.io`, version 1 (`/v1`) |
-| Status | **Preview.** Version 0.6.0 is published to NuGet. |
+| Status | **Preview.** Version 0.7.0 is published to NuGet. |
 
 ## Install
 
@@ -296,7 +296,7 @@ catch (TradersPostException error)
 
 ## The client
 
-`TradersPostClient` is the entry point. It has one property per group of the API (`Account`, `Brokers`, `ConnectionAccounts`, `Connections`, `Options`, `Orders`, `Positions`, `Quotes`, `Signals`, `Strategies`, `Streaming`, `Subscriptions`, `Tickers` and `Trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation plus `Async`.
+`TradersPostClient` is the entry point. It has one property per group of the API (`Account`, `Brokers`, `ConnectionAccounts`, `Connections`, `Market`, `Options`, `Orders`, `Positions`, `Quotes`, `Signals`, `Stocks`, `Strategies`, `Streaming`, `Subscriptions`, `Tickers` and `Trades`) with one method per operation, named for what it does: the name the `tp` command line gives the operation plus `Async`.
 
 Every method is asynchronous and takes a `CancellationToken`, which only the [per-call options](#per-call-options) follow. Optional parameters are named and default to nothing:
 
@@ -710,6 +710,16 @@ connects each socket with its ticket, subscribes, and opens only the sockets you
 orders and positions the trading endpoint, app events the events endpoint. A plan allows a few connections for each endpoint (the `limits` of the session say how many), and
 a newer connection beyond that closes the oldest with `4409`.
 
+### Events
+
+Whatever the server tells you about something is an **event**, and every event has the same fields: `type`, `ts`, `subscriptions` (which of
+yours it is for), `context` (whose it is: a connection account, a market data `source` or your TradersPost `account_id`), `channel`, `event`
+(what happened), `occurred_at` (when, as its source says) and `data`. A field that does not apply is null. `data` holds named objects:
+an order event has `order` and `fill`, a position event `position`, and so on.
+
+The server may add new types of event, new values and new fields at any time. The SDK hands you an event of a type it does not know with all of
+these fields readable, and never fails on a value or a field it does not know: ignore what you have no use for.
+
 `client.OpenStream(options)` streams over the platform `ClientWebSocket`: no extra package. It opens one socket per endpoint your subscriptions need: quotes and bars use the market endpoint, and the loop just reads typed messages.
 
 ```csharp
@@ -733,7 +743,7 @@ try
         switch (message)
         {
             case QuoteMessage quote:
-                Console.WriteLine($"{quote.Data.Symbol} {quote.Data.Bid} / {quote.Data.Ask}");
+                Console.WriteLine($"{quote.Data.Quote.Symbol} {quote.Data.Quote.Bid} / {quote.Data.Quote.Ask}");
                 break;
             case ClosedMessage closed when closed.Reconnecting:
                 Console.WriteLine($"reconnecting in {closed.Delay.TotalSeconds:0.0} seconds");
@@ -773,13 +783,13 @@ try
         switch (message)
         {
             case SnapshotMessage snapshot:
-                Console.WriteLine($"snapshot of {snapshot.Orders.Count} orders and {snapshot.Positions.Count} positions ({snapshot.Reason})");
+                Console.WriteLine($"snapshot of {snapshot.Data.Orders.Count} orders and {snapshot.Data.Positions.Count} positions ({snapshot.Reason})");
                 break;
             case OrderMessage update:
-                Console.WriteLine($"{update.Event} {update.Data.Symbol} {update.Data.Status} {update.Data.FilledQuantity}");
+                Console.WriteLine($"{update.Event} {update.Data.Order.Symbol} {update.Data.Order.Status} {update.Data.Order.FilledQuantity}");
                 break;
             case PositionMessage position:
-                Console.WriteLine($"position {position.Data.Symbol} {position.Data.Quantity}");
+                Console.WriteLine($"position {position.Data.Position.Symbol} {position.Data.Position.Quantity}");
                 break;
             case ClosedMessage closed:
                 // The stream reconnects by itself and sends a new snapshot: replace what you hold.
@@ -810,14 +820,18 @@ await foreach (var message in stream.ReadAllAsync(cancellation.Token))
 {
     if (message is AppEventMessage appEvent && seen.Add(appEvent.EventId))
     {
-        Console.WriteLine($"{appEvent.Type} {appEvent.Event} {appEvent.Data.GetProperty("id").GetString()}");
+        Console.WriteLine($"{appEvent.Type} {appEvent.Event} {appEvent.Data.Signal?.Id ?? appEvent.Data.Trade?.Id}");
     }
 }
 ```
 
-`ReadAllAsync` is an `IAsyncEnumerable<StreamMessage>`: the messages arrive in order and the sequence ends when the stream is disposed, when every endpoint has ended, or with a `TradersPostStreamException` (see the close codes below). Cancelling the token you pass ends your loop; dispose the stream to close the sockets. A message type or a field this version does not know is an `UnknownMessage` (or ignored), never an error; `Raw` on any message is the whole JSON. Types such as `OrderEvent` and `StreamState` are open: a value this version does not know is kept in `.Value` and `IsKnown` is false.
+`Data` has the object the type names (`Signal`, `Trade` or `Analytics`, the others are null), and `Data.Raw` is the whole JSON object, for a type this version does not know.
 
-A message of a known type that cannot be read (an `order`, `position`, `snapshot` or `account.status` with no valid account: `connection_account_id`, `mode` and `broker_slug` are all required, or a frame that is not JSON) is delivered as an `UnknownMessage` whose `Problem` says why, never as a message with empty ids.
+A `StatusMessage` whose `Context` has an `AccountId` is the state of the app events themselves: those that happen while it is not `open` are not sent later.
+
+`ReadAllAsync` is an `IAsyncEnumerable<StreamMessage>`: the messages arrive in order and the sequence ends when the stream is disposed, when every endpoint has ended, or with a `TradersPostStreamException` (see the close codes below). Cancelling the token you pass ends your loop; dispose the stream to close the sockets. A message type or a field this version does not know is an `UnknownMessage` (or ignored), never an error; `Raw` on any message is the whole JSON. An event of a new type can still be read by its envelope: `Type`, `Timestamp`, `Subscriptions`, `Context`, `Channel`, `Event`, `OccurredAt` and `Data` (a `JsonElement`) of the `UnknownMessage`, each null when the message does not have it. Types such as `OrderEvent` and `StreamState` are open: a value this version does not know is kept in `.Value` and `IsKnown` is false.
+
+A message of a known type that cannot be read (an `order`, `position`, `snapshot` or `status` with no valid account in its `context`: `connection_account_id`, `mode` and `broker_slug` are all required, though a `status` can name a `source` or an `account_id` instead; one whose `data` lacks the object its type names; or a frame that is not JSON) is delivered as an `UnknownMessage` whose `Problem` says why, never as a message with empty ids.
 
 ### Subscriptions
 
@@ -843,8 +857,7 @@ take about 11 seconds), and so they do again after a reconnect. Those already ac
 
 The events endpoint tells you what happens on your account: `signals` as they are received and `trades` as they are done.
 Name the `analytics` channel to hear when your saved Analytics results change. The token needs `stream:events`, which is not among the scopes an OAuth sign-in asks for by default: ask for it. An event names what happened (`type`,
-`event`) and carries the ids to read it with in `data`. New kinds of event and new `event` values are added over time, so pass through or
-ignore what you do not know.
+`event`), and `data` carries the ids to read it with, under the event's `type` (`data.trade`).
 
 There is no `seq`, snapshot or replay. An event that happens while you are not connected is not sent later: after every connect and
 reconnect, read what you need from the REST API. Now and then an event arrives twice: drop a repeat by its `event_id`.
@@ -863,10 +876,16 @@ carries orders and positions) is never retried: the stream ends at once, without
 trading endpoint. A token with only `stream:trading` and no account that streams orders or positions has no session at all: the API
 answers `422` `no_streamable_accounts`.
 
+### Accounts whose broker streams no quotes
+
+An account whose broker streams no quotes (Tradovate, for example) has the channels `quotes` and `bars` too. They carry TradersPost's own
+market data, tagged with the account's id, and the `source` inside each quote is `traderspost`. There are no bars of futures
+yet. Read the history of its bars from the market data source `traderspost`, not from the account.
+
 ### Live bars
 
 A chart needs the bars there are and the ones that come. Read the first with a `list` of the bars resource, stream the second, and take both
-from the same account or source: the bars of two sources differ.
+from the same account or source: the bars of two sources differ. An account whose broker streams no quotes is the exception above.
 
 ```csharp
 var chart = new SortedDictionary<DateTimeOffset, Bar>();
@@ -884,12 +903,12 @@ await foreach (var update in stream.ReadAllAsync(cancellation.Token))
     }
     else if (update is BarMessage live)
     {
-        chart[live.Data.Time] = live.Data;   // forming, then Closed
+        chart[live.Data.Bar.Time] = live.Data.Bar;   // forming, then Closed
     }
 }
 ```
 
-`BarMessage.Data` is a `StreamBar`: the `Bar` of `client.Bars.ListAsync` with `Symbol`, `Timeframe`, `Session` and `Closed`.
+`BarMessage.Data.Bar` is a `StreamBar`: the `Bar` of `client.Bars.ListAsync` with `Symbol`, `Timeframe`, `Session` and `Closed`.
 
 - Each message carries the whole bar. Replace the one you hold with the same `time`. `closed` is false while the bar is forming.
 - A closed bar can be sent again when the broker corrects it, and a bar of a quiet minute can arrive closed after the next one began. So
@@ -897,8 +916,8 @@ await foreach (var update in stream.ReadAllAsync(cancellation.Token))
 - `volume` is null where the source counts none (forex), and can be while a bar is forming.
 - To leave no hole, subscribe first and hold what arrives, then read the history, then merge by `time` and let the live bar win. Do the same
   after a reconnect, from your last closed bar: missed bars are not sent again.
-- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: an `account.status` (or
-  `source.status`) for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
+- The connection to the broker or the feed can drop while yours stays up. Then no reconnect tells you: a `status`
+  event for the channel `bars` says `reconnecting`, and later `open`. Read the history again when it is `open` again.
 
 `StreamSubscription.Quotes(new[] { "AAPL" })` (accounts `all`) delivers quotes tagged with the Paper account, and `HelloMessage.Accounts` lists it with the `quotes` channel. `sources` name TradersPost's own feeds (the ids `HelloMessage.Sources` lists, such as `massive`); naming only `sources` leaves the accounts out:
 
@@ -907,7 +926,7 @@ var paperQuotes = StreamSubscription.Quotes(new[] { "AAPL" });
 var feedQuotes = StreamSubscription.Quotes(new[] { "AAPL" }, sources: new[] { "massive" });
 ```
 
-A quote from an account carries `QuoteMessage.Source.Account`, a quote from a source carries `QuoteMessage.Source.SourceId` (and a null `Account`), and the state of a source is a `SourceStatusMessage`. A token with no connection at all also gets a market-only session. If you subscribe to orders or positions (`StreamSubscription.Trading`) and the session has no trading endpoint, the stream ends with a `TradersPostStreamException` whose `Reason` is `MissingScope` (when only `SubscribeAsync` on the open stream asked for that endpoint and something else is subscribed, it ends alone: a `ClosedMessage` whose `Error` is that exception, its subscriptions are dropped, and the rest of the stream goes on); a token with only `stream:trading` and nothing that streams orders or positions is refused with `Code` `no_streamable_accounts` (the API answered 422). Poll over REST for a Paper account's orders and positions.
+A quote from an account has `QuoteMessage.Context.ConnectionAccountId`, a quote from a source has `QuoteMessage.Context.Source` (and a null `ConnectionAccountId`), and the state of a source is a `StatusMessage` whose `Context` has that `Source`. A token with no connection at all also gets a market-only session. If you subscribe to orders or positions (`StreamSubscription.Trading`) and the session has no trading endpoint, the stream ends with a `TradersPostStreamException` whose `Reason` is `MissingScope` (when only `SubscribeAsync` on the open stream asked for that endpoint and something else is subscribed, it ends alone: a `ClosedMessage` whose `Error` is that exception, its subscriptions are dropped, and the rest of the stream goes on); a token with only `stream:trading` and nothing that streams orders or positions is refused with `Code` `no_streamable_accounts` (the API answered 422). Poll over REST for a Paper account's orders and positions.
 
 ### Staying connected
 
@@ -1032,7 +1051,9 @@ Dispose the stream (`await using`) to close the sockets; cancelling the token yo
 ### The messages as C# objects
 
 Each message of the trading endpoint that carries state, as the [stream reference](https://docs.traderspost.io/docs/developer-resources/public-api-reference/streaming) shows it on the
-wire, is one type. The `Account` of a message is a `StreamAccountKey` (`ConnectionAccountId`, `Mode`, `BrokerSlug`, `PlatformBrokerSlug`).
+wire, is one type. The `Context` of a message is a `StreamContext` that says whose it is: a broker account
+(`ConnectionAccountId`, `Mode`, `BrokerSlug`, `PlatformBrokerSlug`), a market data source (`Source`) or your TradersPost account (`AccountId`). The members of the other kinds are null.
+`OccurredAt` is null when the source gives no time, and `Data` holds the object its type names.
 
 ```csharp
 switch (message)
@@ -1040,30 +1061,31 @@ switch (message)
     case OrderMessage update:                                   // type "order": the order after a change
         Console.WriteLine(update.Event);                        // OrderEvent.Filled ("filled")
         Console.WriteLine(update.Seq);                          // 42
-        Console.WriteLine(update.Account.ConnectionAccountId);  // "5d1a7c93-..."
-        Console.WriteLine(update.Data.Status);                  // the Order model REST returns: OrderStatus.Filled
-        Console.WriteLine(update.Data.FilledQuantity);          // "10" (a string, as in REST)
-        Console.WriteLine(update.Fill?.GetProperty("price").GetString());   // "190.45"; null when the change filled nothing
+        Console.WriteLine(update.OccurredAt);                   // when the broker says it happened, or null
+        Console.WriteLine(update.Context.ConnectionAccountId);  // "5d1a7c93-..."
+        Console.WriteLine(update.Data.Order.Status);            // the Order model REST returns: OrderStatus.Filled
+        Console.WriteLine(update.Data.Order.FilledQuantity);    // "10" (a string, as in REST)
+        Console.WriteLine(update.Data.Fill?.Price);             // "190.45"; Fill is null when the change filled nothing
         break;
     case PositionMessage change:                                // type "position": one position changed
-        Console.WriteLine(change.Data.Symbol);                  // "AAPL"
-        Console.WriteLine(change.Data.Side);                    // "long" ("short" has a negative Quantity)
-        Console.WriteLine(change.Data.Quantity);                // "10"
-        Console.WriteLine(change.Data.Closed);                  // false
-        Console.WriteLine(change.Data.AverageEntryPrice);       // "190.45", or null
+        Console.WriteLine(change.Data.Position.Symbol);         // "AAPL"
+        Console.WriteLine(change.Data.Position.Side);           // "long" ("short" has a negative Quantity)
+        Console.WriteLine(change.Data.Position.Quantity);       // "10"
+        Console.WriteLine(change.Data.Position.Closed);         // false
+        Console.WriteLine(change.Data.Position.AverageEntryPrice);   // "190.45", or null
         break;
-    case SnapshotMessage snapshot:                              // type "snapshot": the whole state of one stream of one account
-        Console.WriteLine(snapshot.Stream);                     // "positions" or "orders"
+    case SnapshotMessage snapshot:                              // type "snapshot": the whole state of one channel of one account
+        Console.WriteLine(snapshot.Channel);                    // StreamChannel "positions" or "orders"
         Console.WriteLine(snapshot.Reason);                     // SnapshotReason.Subscribe ("subscribe")
         Console.WriteLine($"{snapshot.Part} of {snapshot.Parts}");   // 1 of 1
-        Console.WriteLine(snapshot.Positions.Count);            // the Position models of a positions snapshot (Orders is empty then)
-        Console.WriteLine(snapshot.Orders.Count);               // the Order models of an orders snapshot
+        Console.WriteLine(snapshot.Data.Positions.Count);       // the Position models of a positions snapshot (Orders is empty then)
+        Console.WriteLine(snapshot.Data.Orders.Count);          // the Order models of an orders snapshot
         break;
-    case AccountStatusMessage status:                           // type "account.status": a broker's connection changed
+    case StatusMessage status:                                  // type "status": the upstream of a channel changed
         Console.WriteLine(status.Channel);                      // StreamChannel "orders"
-        Console.WriteLine(status.State);                        // StreamState.Reconnecting ("reconnecting")
-        Console.WriteLine(status.Reason);                       // StreamFailureReason "upstream", or null
-        Console.WriteLine(status.Since);                        // 2026-01-02T15:04:02.100Z, or null
+        Console.WriteLine(status.Data.Status.State);            // StreamState.Reconnecting ("reconnecting")
+        Console.WriteLine(status.Data.Status.Reason);           // StreamFailureReason "upstream", or null
+        Console.WriteLine(status.Data.Status.Since);            // 2026-01-02T15:04:02.100Z, the same as OccurredAt
         break;
 }
 ```

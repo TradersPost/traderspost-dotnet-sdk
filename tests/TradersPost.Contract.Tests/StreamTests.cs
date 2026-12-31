@@ -23,10 +23,10 @@ public class StreamTests
 
     private const string PaperId = "7e2b1c40-5a9d-4f6e-8c13-2d0a9b7e5f61";
 
-    private const string Quote = """{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"data":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"},"new_field":1}""";
+    private const string Quote = """{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"quotes","event":null,"occurred_at":"2026-01-02T15:04:07Z","data":{"quote":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"}},"new_field":1}""";
 
     private static string Bar(string timeframe, string time, string close, bool closed = false) =>
-        """{"type":"bar","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"source":"massive"},"data":{"symbol":"AAPL","timeframe":"%TIMEFRAME%","session":"regular","time":"2026-01-02T%TIME%:00Z","open":"189.10","high":"189.40","low":"189.00","close":"%CLOSE%","volume":null,"closed":%CLOSED%}}"""
+        """{"type":"bar","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"source":"massive"},"channel":"bars","event":null,"occurred_at":null,"data":{"bar":{"symbol":"AAPL","timeframe":"%TIMEFRAME%","session":"regular","time":"2026-01-02T%TIME%:00Z","open":"189.10","high":"189.40","low":"189.00","close":"%CLOSE%","volume":null,"closed":%CLOSED%}}}"""
             .Replace("%TIMEFRAME%", timeframe).Replace("%TIME%", time).Replace("%CLOSE%", close).Replace("%CLOSED%", closed ? "true" : "false");
 
     private static readonly DateTimeOffset Start = new DateTimeOffset(2026, 1, 2, 15, 4, 5, TimeSpan.Zero);
@@ -60,10 +60,15 @@ public class StreamTests
         Assert.Equal(TimeSpan.FromSeconds(25), hello.HeartbeatInterval);
         Assert.Equal("sub_1", Assert.IsType<SubscribedMessage>(await messages.Next()).SubscriptionId);
         var quote = Assert.IsType<QuoteMessage>(await messages.Next());
-        Assert.Equal("AAPL", quote.Data.Symbol);
-        Assert.Equal("100.10", quote.Data.Bid);
-        Assert.Null(quote.Data.Mark);
-        Assert.Equal("alpaca", quote.Source.Account!.BrokerSlug);
+        Assert.Equal("AAPL", quote.Data.Quote.Symbol);
+        Assert.Equal("100.10", quote.Data.Quote.Bid);
+        Assert.Null(quote.Data.Quote.Mark);
+        Assert.Equal("alpaca", quote.Context.BrokerSlug);
+        Assert.Equal(TradingMode.Paper, quote.Context.Mode);
+        Assert.Equal("sub_1", Assert.Single(quote.Subscriptions));
+        Assert.Equal("quotes", quote.Channel.Value);
+        Assert.Null(quote.Event);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 7, TimeSpan.Zero), quote.OccurredAt);
         Assert.Equal("sub_1", Assert.Single(quote.Subscriptions));
         Assert.Equal("some_future_message", Assert.IsType<UnknownMessage>(await messages.Next()).Type);
         Assert.IsType<UnknownMessage>(await messages.Next());
@@ -395,7 +400,7 @@ public class StreamTests
             for (var number = 0; number < 5; number++)
             {
                 Assert.True(await messages.MoveNextAsync());
-                Assert.Equal("1" + number, Assert.IsType<QuoteMessage>(messages.Current).Data.Bid); // nothing is lost, nothing is reordered
+                Assert.Equal("1" + number, Assert.IsType<QuoteMessage>(messages.Current).Data.Quote.Bid); // nothing is lost, nothing is reordered
             }
         }
 
@@ -421,9 +426,9 @@ public class StreamTests
             await drop.Settle();
 
             Assert.True(await messages.MoveNextAsync());
-            Assert.Equal("13", Assert.IsType<QuoteMessage>(messages.Current).Data.Bid);
+            Assert.Equal("13", Assert.IsType<QuoteMessage>(messages.Current).Data.Quote.Bid);
             Assert.True(await messages.MoveNextAsync());
-            Assert.Equal("14", Assert.IsType<QuoteMessage>(messages.Current).Data.Bid);
+            Assert.Equal("14", Assert.IsType<QuoteMessage>(messages.Current).Data.Quote.Bid);
         }
     }
 
@@ -617,7 +622,7 @@ public class StreamTests
     [Fact]
     public async Task DropOldestMakesRoomByDroppingQuotesAndNeverAnOrder()
     {
-        const string Order = """{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","stream":"orders","seq":4,"event":"filled","data":{"id":"ord_1","symbol":"AAPL","side":"buy","status":"filled"}}""";
+        const string Order = """{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca"},"channel":"orders","event":"filled","occurred_at":"2026-01-02T15:04:07Z","seq":4,"data":{"order":{"id":"ord_1","symbol":"AAPL","side":"buy","status":"filled"},"fill":null}}""";
         var rig = new Rig();
         await using var stream = rig.Open(options =>
         {
@@ -642,7 +647,7 @@ public class StreamTests
         Assert.True(await messages.MoveNextAsync());
         Assert.IsType<OrderMessage>(messages.Current);
         Assert.True(await messages.MoveNextAsync());
-        Assert.Equal("14", Assert.IsType<QuoteMessage>(messages.Current).Data.Bid);
+        Assert.Equal("14", Assert.IsType<QuoteMessage>(messages.Current).Data.Quote.Bid);
 
         // Nothing but orders is waiting: there is no quote to drop, so the stream stops taking frames off the socket.
         for (var number = 0; number < 4; number++)
@@ -680,7 +685,8 @@ public class StreamTests
         socket.Push(Bar("1m", "15:05", "4"));
         socket.Push(Bar("5m", "15:05", "5"));
         socket.Push(Bar("1m", "15:05", "6"));
-        socket.Push(Bar("5m", "15:10", "7"));
+        // The same bar of the other mode is another bar.
+        socket.Push(Bar("5m", "15:05", "7").Replace("\"source\"", "\"mode\":\"paper\",\"source\""));
 
         // Every bar that waits is the last state of its own, or closed: the first of these waits for room, the second stays on the socket.
         socket.Push(Bar("1m", "15:04", "8", closed: true));
@@ -693,7 +699,7 @@ public class StreamTests
         while (closes.Count < 6)
         {
             Assert.True(await messages.MoveNextAsync());
-            closes.Add(Assert.IsType<BarMessage>(messages.Current).Data.Close);
+            closes.Add(Assert.IsType<BarMessage>(messages.Current).Data.Bar.Close);
         }
 
         Assert.Equal(new[] { "3", "5", "6", "7", "8", "9" }, closes);
@@ -750,22 +756,25 @@ public class StreamTests
         socket.Push(Bar("1m", "15:04", "189.20").Replace(",\"closed\":false", string.Empty));
 
         var message = Assert.IsType<BarMessage>(await messages.Skip(typeof(HelloMessage)).Next());
-        Assert.Equal("massive", message.Source.SourceId);
+        Assert.Equal("massive", message.Context.Source);
+        Assert.Equal("bars", message.Channel.Value);
+        Assert.Null(message.Event);
+        Assert.Null(message.OccurredAt);
         Assert.Equal("sub_1", Assert.Single(message.Subscriptions));
-        TradersPost.Model.Bar asInRest = message.Data;
+        TradersPost.Model.Bar asInRest = message.Data.Bar;
         Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 0, TimeSpan.Zero), asInRest.Time);
         Assert.Equal(new[] { "189.10", "189.40", "189.00", "189.20" }, new[] { asInRest.Open, asInRest.High, asInRest.Low, asInRest.Close });
         Assert.Null(asInRest.Volume);
-        Assert.Equal("AAPL", message.Data.Symbol);
-        Assert.Equal(BarTimeframe._1m, message.Data.Timeframe);
-        Assert.Equal(BarList.SessionEnum.Regular, message.Data.Session);
-        Assert.False(message.Data.Closed);
+        Assert.Equal("AAPL", message.Data.Bar.Symbol);
+        Assert.Equal(BarTimeframe._1m, message.Data.Bar.Timeframe);
+        Assert.Equal(BarList.SessionEnum.Regular, message.Data.Bar.Session);
+        Assert.False(message.Data.Bar.Closed);
 
-        var json = JsonDocument.Parse(JsonSerializer.Serialize(message.Data)).RootElement;
+        var json = JsonDocument.Parse(JsonSerializer.Serialize(message.Data.Bar)).RootElement;
         Assert.Equal("1m 189.20 False", $"{json.GetProperty("timeframe")} {json.GetProperty("close")} {json.GetProperty("closed")}");
-        Assert.Equal(message.Data.ToJson(), JsonSerializer.Deserialize<StreamBar>(message.Data.ToJson())!.ToJson());
+        Assert.Equal(message.Data.Bar.ToJson(), JsonSerializer.Deserialize<StreamBar>(message.Data.Bar.ToJson())!.ToJson());
 
-        var later = Assert.IsType<BarMessage>(await messages.Next()).Data;
+        var later = Assert.IsType<BarMessage>(await messages.Next()).Data.Bar;
         Assert.Equal("2m overnight True", $"{later.Timeframe} {later.Session} {later.Closed}"); // a value from the future is kept
         Assert.NotNull(Assert.IsType<UnknownMessage>(await messages.Next()).Problem);
         Assert.NotNull(Assert.IsType<UnknownMessage>(await messages.Next()).Problem);
@@ -950,9 +959,9 @@ public class StreamTests
     private static string HelloListing(params string[] ids) => Hello.Substring(0, Hello.IndexOf("\"accounts\":", StringComparison.Ordinal))
         + "\"accounts\":[" + string.Join(",", ids.Select(id => "{\"connection_account_id\":\"" + id + "\",\"mode\":\"live\",\"broker_slug\":\"alpaca\",\"platform_broker_slug\":\"alpaca\",\"channels\":[\"orders\"]}")) + "],\"sources\":[]}";
 
-    private static string Changed(string removed, string added = "") => "{\"type\":\"access.changed\",\"ts\":\"2026-01-02T15:05:00Z\",\"grant_version\":2,\"added\":["
+    private static string Changed(string removed, string added = "") => "{\"type\":\"access.changed\",\"ts\":\"2026-01-02T15:05:00Z\",\"subscriptions\":[],\"context\":null,\"channel\":null,\"event\":null,\"occurred_at\":null,\"data\":{\"access\":{\"grant_version\":2,\"added\":["
         + (added.Length == 0 ? string.Empty : "{\"connection_account_id\":\"" + added + "\",\"mode\":\"live\",\"broker_slug\":\"alpaca\",\"platform_broker_slug\":\"alpaca\",\"channels\":[\"orders\"]}")
-        + "],\"removed\":[" + (removed.Length == 0 ? string.Empty : "{\"connection_account_id\":\"" + removed + "\",\"mode\":\"live\",\"reason\":\"access_removed\"}") + "]}";
+        + "],\"removed\":[" + (removed.Length == 0 ? string.Empty : "{\"connection_account_id\":\"" + removed + "\",\"mode\":\"live\",\"reason\":\"access_removed\"}") + "]}}}";
 
     private static async Task<JsonElement> NextCommand(FakeSocket socket) => JsonDocument.Parse(await socket.NextSent()).RootElement.Clone();
 
@@ -984,7 +993,7 @@ public class StreamTests
         socket.Push(Hello);
         var id = JsonDocument.Parse(await socket.NextSent()).RootElement.GetProperty("id").GetString()!;
         socket.Push(Subscribed(id, "sub_1"));
-        socket.Push("""{"type":"access.changed","ts":"2026-01-02T15:05:00Z","added":[],"removed":[{"connection_account_id":"gone","mode":"live","reason":"access_removed"}],"grant_version":2}""");
+        socket.Push(Changed("gone"));
         await messages.Skip(typeof(HelloMessage), typeof(SubscribedMessage)).Next();
         socket.Close(1006);
         var closed = Assert.IsType<ClosedMessage>(await messages.Next());
@@ -1515,32 +1524,45 @@ public class StreamTests
         Assert.Equal(new[] { "orders", "positions" }, subscribe.GetProperty("channels").EnumerateArray().Select(item => item.GetString()).ToArray());
 
         var order = JsonDocument.Parse(Fixture("POST /v1/connection-accounts/{id}/orders")).RootElement.GetProperty("result").GetProperty("order").GetRawText();
-        socket.Push("""{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca","stream":"orders","seq":4,"event":"filled","data":""" + order + ""","fill":{"quantity":"1"}}""");
-        socket.Push("""{"type":"position","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca","stream":"positions","seq":5,"data":{"symbol":"AAPL","side":"short","quantity":"-3","closed":false,"average_entry_price":"100.5"}}""");
-        socket.Push("""{"type":"snapshot","ts":"2026-01-02T15:04:07Z","subscription_id":"sub_1","connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca","stream":"orders","seq":1,"as_of":"2026-01-02T15:04:07Z","reason":"subscribe","part":1,"parts":1,"data":[]}""");
-        socket.Push("""{"type":"account.status","ts":"2026-01-02T15:04:07Z","connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca","channel":"orders","state":"reconnecting","reason":"upstream"}""");
+        socket.Push("""{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"orders","event":"filled","occurred_at":"2026-01-02T15:04:07Z","seq":4,"data":{"order":""" + order + ""","fill":{"quantity":"1","price":"100.25"}}}""");
+        socket.Push("""{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"orders","event":"updated","occurred_at":null,"seq":5,"data":{"order":""" + order + ""","fill":null}}""");
+        socket.Push("""{"type":"position","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"positions","event":null,"occurred_at":null,"seq":5,"data":{"position":{"symbol":"AAPL","side":"short","quantity":"-3","closed":false,"average_entry_price":"100.5"}}}""");
+        socket.Push("""{"type":"snapshot","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"orders","event":null,"occurred_at":null,"seq":1,"as_of":"2026-01-02T15:04:07Z","reason":"subscribe","part":1,"parts":1,"data":{"orders":[]}}""");
+        socket.Push("""{"type":"status","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"},"channel":"orders","event":null,"occurred_at":"2026-01-02T15:04:06Z","data":{"status":{"state":"reconnecting","reason":"upstream","since":"2026-01-02T15:04:06Z"}}}""");
 
         var filled = Assert.IsType<OrderMessage>(await messages.Skip(typeof(HelloMessage)).Next());
         Assert.Equal(OrderEvent.Filled, filled.Event);
         Assert.Equal(4, filled.Seq);
-        Assert.NotNull(filled.Data.Id);
-        Assert.Equal("1", filled.Fill!.Value.GetProperty("quantity").GetString());
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 7, TimeSpan.Zero), filled.OccurredAt);
+        Assert.Equal("orders", filled.Channel.Value);
+        Assert.Equal(new StreamContext("5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148", TradingMode.Paper, "alpaca", "alpaca", null, null), filled.Context);
+        Assert.NotNull(filled.Data.Order.Id);
+        Assert.Equal(new StreamFill(null, "1", "100.25"), filled.Data.Fill);
+        var updated = Assert.IsType<OrderMessage>(await messages.Next());
+        Assert.Null(updated.Data.Fill);
+        Assert.Null(updated.OccurredAt);
         var position = Assert.IsType<PositionMessage>(await messages.Next());
-        Assert.Equal("-3", position.Data.Quantity);
-        Assert.Equal("short", position.Data.Side);
+        Assert.Equal("-3", position.Data.Position.Quantity);
+        Assert.Equal("short", position.Data.Position.Side);
+        Assert.Equal("positions", position.Channel.Value);
+        Assert.Null(position.Event);
+        Assert.Null(position.OccurredAt);
         var snapshot = Assert.IsType<SnapshotMessage>(await messages.Next());
         Assert.Equal(SnapshotReason.Subscribe, snapshot.Reason);
-        Assert.Empty(snapshot.Orders);
-        var status = Assert.IsType<AccountStatusMessage>(await messages.Next());
-        Assert.Equal(StreamState.Reconnecting, status.State);
-        Assert.Equal(StreamFailureReason.Upstream, status.Reason);
+        Assert.Empty(snapshot.Data.Orders);
+        Assert.Equal("sub_1", Assert.Single(snapshot.Subscriptions));
+        Assert.Equal("orders", snapshot.Channel.Value);
+        Assert.Equal("alpaca", snapshot.Context.BrokerSlug);
+        var status = Assert.IsType<StatusMessage>(await messages.Next());
+        Assert.Equal(StreamState.Reconnecting, status.Data.Status.State);
+        Assert.Equal(StreamFailureReason.Upstream, status.Data.Status.Reason);
     }
 
-    private const string TradeEvent = """{"type":"trade","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"trades","event":"submitted","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","subscription_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","strategy_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2","status":"submitted"}}""";
+    private const string TradeEvent = """{"type":"trade","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"context":{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"},"channel":"trades","event":"submitted","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37","occurred_at":"2026-01-02T15:04:05Z","data":{"trade":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","subscription_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","strategy_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2","status":"submitted"}}}""";
 
-    private const string SignalEvent = """{"type":"signal","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"signals","event":"created","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d38","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","webhook_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2"}}""";
+    private const string SignalEvent = """{"type":"signal","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"context":{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"},"channel":"signals","event":"created","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d38","occurred_at":"2026-01-02T15:04:05Z","data":{"signal":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","webhook_id":"2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2"}}}""";
 
-    private const string NewKindEvent = """{"type":"strategy","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"stream":"strategies","event":"paused","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d39","account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","occurred_at":"2026-01-02T15:04:05Z","data":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","reason":{"code":"new"}}}""";
+    private const string NewKindEvent = """{"type":"strategy","ts":"2026-01-02T15:04:05.482Z","subscriptions":["s1"],"context":{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"},"channel":"strategies","event":"paused","event_id":"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d39","occurred_at":"2026-01-02T15:04:05Z","data":{"strategy":{"id":"8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15","reason":{"code":"new"}}}}""";
 
     private const string EventsHello = """{"type":"hello","ts":"2026-01-02T15:04:06Z","protocol":"traderspost.stream.v1","session_id":"ses_1","expires_at":"2026-01-02T15:19:06Z","heartbeat_interval_ms":25000,"accounts":[],"sources":[]}""";
 
@@ -1563,27 +1585,37 @@ public class StreamTests
         socket.Push(TradeEvent);
         socket.Push(SignalEvent);
         socket.Push(NewKindEvent);
-        socket.Push("""{"type":"strategy","stream":"strategies","event":"paused","data":{}}""");
+        socket.Push("""{"type":"strategy","channel":"strategies","event":"paused","data":{}}""");
+        socket.Push(SignalEvent.Replace("\"occurred_at\":\"2026-01-02T15:04:05Z\"", "\"occurred_at\":null"));
+        socket.Push("""{"type":"status","ts":"2026-01-02T15:04:07Z","subscriptions":["s1"],"context":{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"},"channel":"signals","event":null,"occurred_at":"2026-01-02T15:04:06Z","data":{"status":{"state":"reconnecting","reason":null,"since":"2026-01-02T15:04:06Z"}}}""");
 
         var trade = Assert.IsType<AppEventMessage>(await messages.Skip(typeof(HelloMessage)).Next());
         Assert.Equal(StreamEndpoint.Events, trade.Endpoint);
         Assert.Equal("trade", trade.Type);
-        Assert.Equal("trades", trade.Stream);
+        Assert.Equal("trades", trade.Channel.Value);
         Assert.Equal("submitted", trade.Event);
         Assert.Equal("01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37", trade.EventId);
-        Assert.Equal("0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21", trade.AccountId);
+        Assert.Equal("0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21", trade.Context.AccountId);
+        Assert.Null(trade.Context.ConnectionAccountId);
         Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 5, TimeSpan.Zero), trade.OccurredAt);
-        Assert.Equal("submitted", trade.Data.GetProperty("status").GetString());
+        Assert.Equal(new StreamTrade("8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15", "5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148", "2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2", "submitted"), trade.Data.Trade);
+        Assert.Null(trade.Data.Signal);
+        Assert.Null(trade.Data.Analytics);
         Assert.Equal("s1", Assert.Single(trade.Subscriptions));
         Assert.NotNull(trade.Timestamp);
         var signal = Assert.IsType<AppEventMessage>(await messages.Next());
         Assert.Equal("created", signal.Event);
-        Assert.Equal("2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2", signal.Data.GetProperty("webhook_id").GetString());
+        Assert.Equal(new StreamSignal("8c2f1f4e-6a1d-4b7a-9a43-0f6b9d2c7e15", "2e7b4a90-1c35-4f82-9d6a-b08c5e13f7a2"), signal.Data.Signal);
         var added = Assert.IsType<AppEventMessage>(await messages.Next());
         Assert.Equal("strategy", added.Type);
-        Assert.Equal("strategies", added.Stream);
-        Assert.Equal("new", added.Data.GetProperty("reason").GetProperty("code").GetString());
+        Assert.Equal("strategies", added.Channel.Value);
+        Assert.Equal("new", added.Data.Raw.GetProperty("strategy").GetProperty("reason").GetProperty("code").GetString());
         Assert.IsType<UnknownMessage>(await messages.Next());
+        Assert.Null(Assert.IsType<AppEventMessage>(await messages.Next()).OccurredAt);
+        var status = Assert.IsType<StatusMessage>(await messages.Next());
+        Assert.Equal(new StreamContext(null, null, null, null, null, "0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"), status.Context);
+        Assert.Equal("signals", status.Channel.Value);
+        Assert.Equal(StreamState.Reconnecting, status.Data.Status.State);
     }
 
     [Fact]
@@ -1637,7 +1669,7 @@ public class StreamTests
         var id = subscribe.GetProperty("id").GetString();
 
         socket.Push("""{"type":"subscribed","ts":"2026-01-02T15:04:06Z","id":"%ID%","subscription_id":"sub_1","channels":["quotes"],"accounts":[{"connection_account_id":"%PAPER%","mode":"paper","broker_slug":"traderspost","platform_broker_slug":"massive","state":"active"}],"sources":[]}""".Replace("%ID%", id).Replace("%PAPER%", PaperId));
-        socket.Push("""{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"connection_account_id":"%PAPER%","mode":"paper","broker_slug":"traderspost","platform_broker_slug":"massive"},"data":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"}}""".Replace("%PAPER%", PaperId));
+        socket.Push("""{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":"%PAPER%","mode":"paper","broker_slug":"traderspost","platform_broker_slug":"massive"},"channel":"quotes","event":null,"occurred_at":"2026-01-02T15:04:07Z","data":{"quote":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"}}}""".Replace("%PAPER%", PaperId));
 
         var hello = Assert.IsType<HelloMessage>(await messages.Next());
         var account = Assert.Single(hello.Accounts);
@@ -1647,9 +1679,9 @@ public class StreamTests
         Assert.Equal(new[] { "massive", "traderspost" }, hello.Sources);
         Assert.IsType<SubscribedMessage>(await messages.Next());
         var quote = Assert.IsType<QuoteMessage>(await messages.Next());
-        Assert.Equal(PaperId, quote.Source.Account!.ConnectionAccountId.ToString());
-        Assert.Null(quote.Source.SourceId);
-        Assert.Equal("AAPL", quote.Data.Symbol);
+        Assert.Equal(PaperId, quote.Context.ConnectionAccountId.ToString());
+        Assert.Null(quote.Context.Source);
+        Assert.Equal("AAPL", quote.Data.Quote.Symbol);
         Assert.Equal(1, rig.Calls);
     }
 
@@ -1669,14 +1701,15 @@ public class StreamTests
         var id = subscribe.GetProperty("id").GetString();
 
         socket.Push("""{"type":"subscribed","ts":"2026-01-02T15:04:06Z","id":"%ID%","subscription_id":"sub_1","channels":["quotes"],"accounts":[],"sources":[{"source":"massive","state":"active"}]}""".Replace("%ID%", id));
-        socket.Push("""{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"source":{"source":"massive"},"data":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"}}""");
+        socket.Push("""{"type":"quote","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"source":"massive"},"channel":"quotes","event":null,"occurred_at":"2026-01-02T15:04:07Z","data":{"quote":{"symbol":"AAPL","asset_class":"us_equity","bid":"100.10","ask":"100.12","last":"100.11","mark":null,"quoted_at":"2026-01-02T15:04:07Z","status":"realtime","source":"sip"}}}""");
 
         Assert.IsType<HelloMessage>(await messages.Next());
         var subscribed = Assert.IsType<SubscribedMessage>(await messages.Next());
         Assert.Equal("massive", Assert.Single(subscribed.Targets).SourceId);
         var quote = Assert.IsType<QuoteMessage>(await messages.Next());
-        Assert.Equal("massive", quote.Source.SourceId);
-        Assert.Null(quote.Source.Account);
+        Assert.Equal("massive", quote.Context.Source);
+        Assert.Null(quote.Context.ConnectionAccountId);
+        Assert.Null(quote.Context.Mode);
     }
 
     [Fact]
@@ -1746,55 +1779,60 @@ public class StreamTests
                 facts["subscription_id"] = subscribed.SubscriptionId;
                 break;
             case SnapshotMessage snapshot:
-                var orders = snapshot.Stream == "orders";
-                facts["stream"] = snapshot.Stream;
+                var orders = snapshot.Channel.Value == "orders";
+                facts["channel"] = snapshot.Channel.Value;
                 facts["seq"] = snapshot.Seq;
                 facts["reason"] = snapshot.Reason.Value;
                 facts["part"] = snapshot.Part;
                 facts["parts"] = snapshot.Parts;
-                facts["items"] = orders ? snapshot.Orders.Count : snapshot.Positions.Count;
-                facts["symbol"] = orders ? snapshot.Orders[0].Symbol : snapshot.Positions[0].Symbol;
+                facts["items"] = orders ? snapshot.Data.Orders.Count : snapshot.Data.Positions.Count;
+                facts["symbol"] = orders ? snapshot.Data.Orders[0].Symbol : snapshot.Data.Positions[0].Symbol;
                 break;
             case OrderMessage order:
                 facts["event"] = order.Event.Value;
                 facts["seq"] = order.Seq;
-                facts["id"] = order.Data.Id;
-                facts["status"] = order.Data.Status.Value;
-                facts["symbol"] = order.Data.Symbol;
-                facts["quantity"] = order.Data.Quantity;
-                facts["filled_quantity"] = order.Data.FilledQuantity;
-                facts["fill_price"] = order.Fill?.GetProperty("price").GetString();
+                facts["id"] = order.Data.Order.Id;
+                facts["status"] = order.Data.Order.Status.Value;
+                facts["symbol"] = order.Data.Order.Symbol;
+                facts["quantity"] = order.Data.Order.Quantity;
+                facts["filled_quantity"] = order.Data.Order.FilledQuantity;
+                facts["fill_price"] = order.Data.Fill?.Price;
+                facts["occurred_at"] = Written(order.OccurredAt);
                 break;
             case PositionMessage position:
                 facts["seq"] = position.Seq;
-                facts["symbol"] = position.Data.Symbol;
-                facts["side"] = position.Data.Side;
-                facts["closed"] = position.Data.Closed;
-                facts["quantity"] = position.Data.Quantity;
-                facts["average_entry_price"] = position.Data.AverageEntryPrice;
+                facts["symbol"] = position.Data.Position.Symbol;
+                facts["side"] = position.Data.Position.Side;
+                facts["closed"] = position.Data.Position.Closed;
+                facts["quantity"] = position.Data.Position.Quantity;
+                facts["average_entry_price"] = position.Data.Position.AverageEntryPrice;
                 break;
             case QuoteMessage quote:
-                facts["symbol"] = quote.Data.Symbol;
-                facts["bid"] = quote.Data.Bid;
-                facts["ask"] = quote.Data.Ask;
-                facts["broker_slug"] = quote.Source.Account?.BrokerSlug;
+                facts["symbol"] = quote.Data.Quote.Symbol;
+                facts["bid"] = quote.Data.Quote.Bid;
+                facts["ask"] = quote.Data.Quote.Ask;
+                facts["occurred_at"] = Written(quote.OccurredAt);
+                facts["broker_slug"] = quote.Context.BrokerSlug;
                 break;
             case BarMessage bar:
-                facts["symbol"] = bar.Data.Symbol;
-                facts["timeframe"] = bar.Data.Timeframe.Value;
-                facts["session"] = bar.Data.Session.Value;
-                facts["time"] = bar.Data.Time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
-                facts["open"] = bar.Data.Open;
-                facts["high"] = bar.Data.High;
-                facts["low"] = bar.Data.Low;
-                facts["close"] = bar.Data.Close;
-                facts["volume"] = bar.Data.Volume;
-                facts["closed"] = bar.Data.Closed;
-                facts["broker_slug"] = bar.Source.Account?.BrokerSlug;
+                facts["symbol"] = bar.Data.Bar.Symbol;
+                facts["timeframe"] = bar.Data.Bar.Timeframe.Value;
+                facts["session"] = bar.Data.Bar.Session.Value;
+                facts["time"] = bar.Data.Bar.Time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+                facts["open"] = bar.Data.Bar.Open;
+                facts["high"] = bar.Data.Bar.High;
+                facts["low"] = bar.Data.Bar.Low;
+                facts["close"] = bar.Data.Bar.Close;
+                facts["volume"] = bar.Data.Bar.Volume;
+                facts["closed"] = bar.Data.Bar.Closed;
+                facts["broker_slug"] = bar.Context.BrokerSlug;
                 break;
-            case AccountStatusMessage status:
-                facts["state"] = status.State.Value;
+            case StatusMessage status:
+                facts["state"] = status.Data.Status.State.Value;
+                facts["reason"] = status.Data.Status.Reason?.Value;
                 facts["channel"] = status.Channel.Value;
+                facts["connection_account_id"] = status.Context.ConnectionAccountId;
+                facts["occurred_at"] = Written(status.OccurredAt);
                 break;
             case StreamErrorMessage error:
                 facts["code"] = error.Code;
@@ -1807,6 +1845,8 @@ public class StreamTests
 
         return JsonSerializer.Serialize(facts);
     }
+
+    private static string? Written(DateTimeOffset? time) => time?.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Canonical(JsonElement element) =>
         element.ValueKind == JsonValueKind.Object
@@ -1853,19 +1893,167 @@ public class StreamTests
         var socket = await rig.Gateway.Next();
         socket.Push(Hello.Replace("\"quotes\"", "\"orders\",\"positions\""));
         const string Order = """{"id":"ord_1","symbol":"AAPL","side":"buy","status":"filled"}""";
-        socket.Push("""{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"mode":"paper","broker_slug":"alpaca","stream":"orders","seq":4,"event":"filled","data":""" + Order + "}");
-        socket.Push("""{"type":"position","ts":"2026-01-02T15:04:07Z","connection_account_id":"","mode":"paper","broker_slug":"alpaca","stream":"positions","seq":5,"data":{"symbol":"AAPL"}}""");
-        socket.Push("""{"type":"snapshot","ts":"2026-01-02T15:04:07Z","subscription_id":"sub_1","connection_account_id":7,"mode":"paper","broker_slug":"alpaca","stream":"orders","seq":1,"as_of":"2026-01-02T15:04:07Z","reason":"subscribe","part":1,"parts":1,"data":[]}""");
-        socket.Push("""{"type":"account.status","ts":"2026-01-02T15:04:07Z","mode":"paper","broker_slug":"alpaca","channel":"orders","state":"reconnecting"}""");
+        socket.Push("""{"type":"order","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"mode":"paper","broker_slug":"alpaca"},"channel":"orders","event":"filled","occurred_at":"2026-01-02T15:04:07Z","seq":4,"data":{"order":""" + Order + ""","fill":null}}""");
+        socket.Push("""{"type":"position","ts":"2026-01-02T15:04:07Z","context":{"connection_account_id":"","mode":"paper","broker_slug":"alpaca"},"channel":"positions","event":null,"occurred_at":null,"seq":5,"data":{"position":{"symbol":"AAPL"}}}""");
+        socket.Push("""{"type":"snapshot","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"connection_account_id":7,"mode":"paper","broker_slug":"alpaca"},"channel":"orders","event":null,"occurred_at":null,"seq":1,"as_of":"2026-01-02T15:04:07Z","reason":"subscribe","part":1,"parts":1,"data":{"orders":[]}}""");
+        socket.Push("""{"type":"status","ts":"2026-01-02T15:04:07Z","subscriptions":["sub_1"],"context":{"mode":"paper","broker_slug":"alpaca"},"channel":"orders","event":null,"occurred_at":null,"data":{"status":{"state":"reconnecting","reason":null,"since":"2026-01-02T15:04:06Z"}}}""");
 
         messages.Skip(typeof(HelloMessage));
 
-        foreach (var type in new[] { "order", "position", "snapshot", "account.status" })
+        foreach (var type in new[] { "order", "position", "snapshot", "status" })
         {
             var unknown = Assert.IsType<UnknownMessage>(await messages.Next());
             Assert.Equal(type, unknown.Type);
             Assert.Contains("account", unknown.Problem);
         }
+    }
+
+    /// <summary>An event as the wire writes it: the envelope every one has, with <paramref name="more"/> beside it.</summary>
+    private static string Event(string type, string context, string channel, string data, string name = "null", string occurredAt = "null", string more = "") =>
+        "{\"type\":\"" + type + "\",\"ts\":\"2026-01-02T15:04:07Z\",\"subscriptions\":[\"sub_1\"],\"context\":" + context + ",\"channel\":" + channel + ",\"event\":" + name + ",\"occurred_at\":" + occurredAt + ",\"data\":" + data + more + "}";
+
+    private const string BrokerContext = """{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"paper","broker_slug":"alpaca","platform_broker_slug":"alpaca"}""";
+
+    /// <summary>What a stream makes of the frames, one message for each.</summary>
+    private static async Task<List<StreamMessage>> ReadAsync(params string[] frames)
+    {
+        var rig = new Rig();
+        await using var stream = rig.Open(StreamSubscription.Trading());
+        var messages = rig.Read(stream);
+        var socket = await rig.Gateway.Next();
+        socket.Push(Hello);
+        messages.Skip(typeof(HelloMessage));
+        var read = new List<StreamMessage>();
+
+        foreach (var frame in frames)
+        {
+            socket.Push(frame);
+            read.Add(await messages.Next());
+        }
+
+        return read;
+    }
+
+    [Fact]
+    public async Task AStatusSaysHowAChannelStandsForWhoeverItsContextNames()
+    {
+        const string Open = """{"status":{"state":"open","reason":null,"since":"2026-01-02T15:04:06Z"}}""";
+        const string Failed = """{"status":{"state":"closed","reason":"auth_failed","since":"2026-01-02T15:04:06Z"}}""";
+        var read = await ReadAsync(
+            Event("status", BrokerContext, "\"orders\"", Failed, occurredAt: "\"2026-01-02T15:04:06Z\""),
+            Event("status", """{"source":"massive"}""", "\"quotes\"", Open),
+            Event("status", """{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"}""", "\"analytics\"", Open));
+
+        var since = new DateTimeOffset(2026, 1, 2, 15, 4, 6, TimeSpan.Zero);
+        var broker = Assert.IsType<StatusMessage>(read[0]);
+        Assert.Equal(new StreamStatus(StreamState.Closed, StreamFailureReason.AuthFailed, since), broker.Data.Status);
+        Assert.Equal(since, broker.OccurredAt);
+        Assert.Equal("alpaca", broker.Context.BrokerSlug);
+        Assert.Equal("sub_1", Assert.Single(broker.Subscriptions));
+        Assert.Null(broker.Event);
+        var feed = Assert.IsType<StatusMessage>(read[1]);
+        Assert.Equal(new StreamContext(null, null, null, null, "massive", null), feed.Context);
+        Assert.Equal(new StreamStatus(StreamState.Open, null, since), feed.Data.Status);
+        Assert.Null(feed.OccurredAt);
+        var account = Assert.IsType<StatusMessage>(read[2]);
+        Assert.Equal("0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21", account.Context.AccountId);
+        Assert.Equal("analytics", account.Channel.Value);
+    }
+
+    [Fact]
+    public async Task AnEventOfAnUnknownTypeHasItsWholeEnvelopeAndAMessageThatIsNoneHasNulls()
+    {
+        var read = await ReadAsync(
+            Event("balance", BrokerContext, "\"balances\"", """{"balance":{"cash":"10.5"}}""", "\"changed\"", "\"2026-01-02T15:04:06Z\""),
+            Event("maintenance", "null", "null", "{}").Replace("[\"sub_1\"]", "[]"),
+            """{"type":"some_future_message","x":1}""",
+            "[1]",
+            Quote);
+
+        var balance = Assert.IsType<UnknownMessage>(read[0]);
+        Assert.Null(balance.Problem);
+        Assert.Equal("balance", balance.Type);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 7, TimeSpan.Zero), balance.Timestamp);
+        Assert.Equal("sub_1", Assert.Single(balance.Subscriptions!));
+        Assert.Equal("alpaca", balance.Context?.BrokerSlug);
+        Assert.Equal("balances", balance.Channel?.Value);
+        Assert.Equal("changed", balance.Event);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 15, 4, 6, TimeSpan.Zero), balance.OccurredAt);
+        Assert.Equal("10.5", balance.Data?.GetProperty("balance").GetProperty("cash").GetString());
+        Assert.Empty(Assert.IsType<UnknownMessage>(read[1]).Subscriptions!);
+        Assert.Null(((UnknownMessage)read[1]).Context);
+
+        foreach (var message in read.Skip(2).Take(2))
+        {
+            var none = Assert.IsType<UnknownMessage>(message);
+            Assert.True(none is { Timestamp: null, Subscriptions: null, Context: null, Channel: null, Event: null, OccurredAt: null, Data: null });
+        }
+
+        Assert.IsType<QuoteMessage>(read[4]);
+    }
+
+    [Fact]
+    public async Task ValuesAndFieldsThisVersionDoesNotKnowNeverMakeAKnownEventUnknown()
+    {
+        const string Context = """{"connection_account_id":"5d1a7c93-0b8e-4a26-b7f4-6e3c9d02a148","mode":"demo","broker_slug":"alpaca","platform_broker_slug":"alpaca","region":{"code":"eu"}}""";
+        const string More = ",\"trace\":{\"id\":1}";
+        var order = JsonDocument.Parse(Fixture("POST /v1/connection-accounts/{id}/orders")).RootElement.GetProperty("result").GetProperty("order").GetRawText();
+        order = System.Text.RegularExpressions.Regex.Replace(order, "\"status\"\\s*:\\s*\"[a-z_]+\"", "\"status\":\"parked\",\"venue\":{\"id\":1}");
+        var read = await ReadAsync(
+            Event("order", Context, "\"orders_v2\"", "{\"order\":" + order + ",\"fill\":null,\"note\":[1]}", "\"parked\"", more: More + ",\"seq\":4"),
+            Event("position", Context, "\"positions\"", """{"position":{"symbol":"AAPL","asset_class":"land","side":"flat","quantity":"1","closed":false,"average_entry_price":null,"lots":[1]},"note":1}""", "\"moved\"", more: More + ",\"seq\":4"),
+            Event("status", Context, "\"greeks\"", """{"status":{"state":"dozing","reason":"holiday","since":"2026-01-02T15:04:06Z","until":null},"note":1}""", "\"slept\"", more: More),
+            Event("snapshot", Context, "\"balances\"", """{"balances":[{"cash":"1"}]}""", more: More + ",\"seq\":4,\"as_of\":\"2026-01-02T15:04:06Z\",\"reason\":\"curious\",\"part\":1,\"parts\":1"));
+
+        var changed = Assert.IsType<OrderMessage>(read[0]);
+        Assert.Equal("parked", changed.Event.Value);
+        Assert.False(changed.Event.IsKnown);
+        Assert.Equal("parked", changed.Data.Order.Status.Value);
+        Assert.Equal("orders_v2", changed.Channel.Value);
+        Assert.Equal("demo", changed.Context.Mode?.Value);
+        Assert.Null(changed.Data.Fill);
+        var position = Assert.IsType<PositionMessage>(read[1]);
+        Assert.Equal("moved flat land", $"{position.Event} {position.Data.Position.Side} {position.Data.Position.AssetClass}");
+        var status = Assert.IsType<StatusMessage>(read[2]);
+        Assert.Equal("greeks slept dozing holiday", $"{status.Channel} {status.Event} {status.Data.Status.State} {status.Data.Status.Reason}");
+        var snapshot = Assert.IsType<SnapshotMessage>(read[3]);
+        Assert.Equal("balances curious", $"{snapshot.Channel} {snapshot.Reason}");
+        Assert.Null(snapshot.Event);
+        Assert.Null(snapshot.OccurredAt);
+        Assert.Empty(snapshot.Data.Orders);
+        Assert.Empty(snapshot.Data.Positions);
+    }
+
+    [Fact]
+    public async Task ASnapshotWithoutTheListItsChannelNamesIsNotReadAsAnEmptyAccount()
+    {
+        var read = await ReadAsync(Event("snapshot", BrokerContext, "\"positions\"", """{"orders":[]}""", more: ",\"seq\":1,\"reason\":\"subscribe\",\"part\":1,\"parts\":1"));
+
+        Assert.Contains("positions", Assert.IsType<UnknownMessage>(read[0]).Problem);
+    }
+
+    [Fact]
+    public async Task AChangeOfAccessIsAboutTheWholeConnectionAndReachesTheReader()
+    {
+        var message = Assert.IsType<AccessChangedMessage>((await ReadAsync(Changed("gone", added: "new")))[0]);
+
+        Assert.Empty(message.Subscriptions);
+        Assert.Null(message.Context);
+        Assert.Null(message.Channel);
+        Assert.Null(message.Event);
+        Assert.Null(message.OccurredAt);
+        Assert.Equal("new", Assert.Single(message.Data.Access.Added).Account.ConnectionAccountId);
+        Assert.Equal(new StreamAccessRemoved("gone", TradingMode.Live, "access_removed"), Assert.Single(message.Data.Access.Removed));
+        Assert.Equal(2, message.Data.Access.GrantVersion);
+    }
+
+    [Fact]
+    public async Task AnAnalyticsEventHasTheIdOfTheAccount()
+    {
+        const string Account = """{"account_id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"}""";
+        var read = await ReadAsync(Event("analytics", Account, "\"analytics\"", """{"analytics":{"id":"0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21","new":1}}""", "\"updated\"", more: ",\"event_id\":\"01948a2e-7c31-7d5a-9b64-2f1e8c0a9d37\""));
+
+        Assert.Equal(new StreamAnalytics("0b9f3c1e-2a54-4c6d-8f10-7a3e5d9c4b21"), Assert.IsType<AppEventMessage>(read[0]).Data.Analytics);
     }
 
     [Fact]

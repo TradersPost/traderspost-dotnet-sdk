@@ -54,11 +54,12 @@ public partial class OAuthTests
     public void TheScopesAndTheDefaultsAreTheOnesOfTheApi()
     {
         var vectors = Vectors();
-        var all = new[] { Scope.ReadAccount, Scope.ReadTrading, Scope.WriteConfig, Scope.WriteTradingPaper, Scope.WriteTradingLive, Scope.StreamMarket, Scope.StreamTrading, Scope.StreamEvents };
+        var all = new[] { Scope.ReadAccount, Scope.ReadTrading, Scope.ReadAnalytics, Scope.WriteConfig, Scope.WriteTradingPaper, Scope.WriteTradingLive, Scope.StreamMarket, Scope.StreamTrading, Scope.StreamEvents };
 
         Assert.Equal(vectors.GetProperty("scopes").EnumerateArray().Select(item => item.GetString()), all.Select(scope => scope.Value));
         Assert.Equal(vectors.GetProperty("defaultScopes").EnumerateArray().Select(item => item.GetString()), Scope.Defaults.Select(scope => scope.Value));
         Assert.DoesNotContain(Scope.WriteTradingLive, Scope.Defaults);
+        Assert.DoesNotContain(Scope.ReadAnalytics, Scope.Defaults);
         Assert.DoesNotContain(Scope.StreamEvents, Scope.Defaults);
         Assert.Equal(new Scope("read:account"), Scope.ReadAccount);
     }
