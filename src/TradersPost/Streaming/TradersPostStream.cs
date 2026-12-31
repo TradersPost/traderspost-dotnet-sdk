@@ -1527,7 +1527,7 @@ public sealed class TradersPostStream : IAsyncDisposable
 
                             break;
                         case AccessChangedMessage changed:
-                            this.Changed(changed.Raw);
+                            this.Changed(changed.Raw.GetProperty("data").GetProperty("access"));
 
                             break;
                         case StreamErrorMessage refusal:
@@ -1620,11 +1620,11 @@ public sealed class TradersPostStream : IAsyncDisposable
             this.owner.Narrow(this.endpoint, gone, false);
         }
 
-        private void Changed(JsonElement message)
+        private void Changed(JsonElement access)
         {
-            var removed = AccountsOf(message, "removed").ToList();
+            var removed = AccountsOf(access, "removed").ToList();
             this.granted.ExceptWith(removed);
-            this.granted.UnionWith(AccountsOf(message, "added"));
+            this.granted.UnionWith(AccountsOf(access, "added"));
 
             // An id that is still granted in another mode stays: a filter names ids, not modes.
             this.owner.Narrow(this.endpoint, removed.Select(account => account.Id).Except(this.granted.Select(account => account.Id)).ToList(), true);

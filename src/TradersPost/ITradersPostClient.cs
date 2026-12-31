@@ -20,6 +20,9 @@ public interface ITradersPostClient : IDisposable
     /// <summary>The operations of the "Account" group of the API.</summary>
     IAccountResource Account { get; }
 
+    /// <summary>The operations of the "Analytics" group of the API.</summary>
+    IAnalyticsResource Analytics { get; }
+
     /// <summary>The operations of the "Bars" group of the API.</summary>
     IBarsResource Bars { get; }
 
@@ -31,6 +34,9 @@ public interface ITradersPostClient : IDisposable
 
     /// <summary>The operations of the "Connections" group of the API.</summary>
     IConnectionsResource Connections { get; }
+
+    /// <summary>The operations of the "Market" group of the API.</summary>
+    IMarketResource Market { get; }
 
     /// <summary>The operations of the "Options" group of the API.</summary>
     IOptionsResource Options { get; }
@@ -46,6 +52,9 @@ public interface ITradersPostClient : IDisposable
 
     /// <summary>The operations of the "Signals" group of the API.</summary>
     ISignalsResource Signals { get; }
+
+    /// <summary>The operations of the "Stocks" group of the API.</summary>
+    IStocksResource Stocks { get; }
 
     /// <summary>The operations of the "Strategies" group of the API.</summary>
     IStrategiesResource Strategies { get; }

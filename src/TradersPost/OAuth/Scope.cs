@@ -14,6 +14,9 @@ public readonly struct Scope : IEquatable<Scope>
     /// <summary>Reads orders, positions, trades and signals.</summary>
     public static readonly Scope ReadTrading = new Scope("read:trading");
 
+    /// <summary>Reads the results of the Analytics page: opt-in, not one of the <see cref="Defaults"/>.</summary>
+    public static readonly Scope ReadAnalytics = new Scope("read:analytics");
+
     /// <summary>Changes the configuration: strategies, subscriptions and connections.</summary>
     public static readonly Scope WriteConfig = new Scope("write:config");
 
@@ -32,7 +35,7 @@ public readonly struct Scope : IEquatable<Scope>
     /// <summary>Streams app events, such as signals and trades: opt-in, not one of the <see cref="Defaults"/>.</summary>
     public static readonly Scope StreamEvents = new Scope("stream:events");
 
-    /// <summary>The scopes to ask for when the app has no reason to ask for more: everything except trading with real money and app events, which an app asks for on purpose with <see cref="WriteTradingLive"/> and <see cref="StreamEvents"/>.</summary>
+    /// <summary>The scopes to ask for when the app has no reason to ask for more: everything except trading with real money, trading analytics and app events, which an app asks for on purpose with <see cref="WriteTradingLive"/>, <see cref="ReadAnalytics"/> and <see cref="StreamEvents"/>.</summary>
     public static IReadOnlyList<Scope> Defaults { get; } = new[] { ReadAccount, ReadTrading, WriteConfig, WriteTradingPaper, StreamMarket, StreamTrading };
 
     private readonly string? value;

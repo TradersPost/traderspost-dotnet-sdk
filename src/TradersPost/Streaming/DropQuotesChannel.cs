@@ -51,7 +51,7 @@ internal sealed class DropQuotesChannel : Channel<StreamMessage>
 
         for (var node = this.waiting.Last; node != null; node = node.Previous)
         {
-            if (node.Value is QuoteMessage || node.Value is BarMessage bar && !newer.Add(Identity(bar)) && !bar.Data.Closed)
+            if (node.Value is QuoteMessage || node.Value is BarMessage bar && !newer.Add(Identity(bar)) && !bar.Data.Bar.Closed)
             {
                 oldest = node;
             }
@@ -61,7 +61,7 @@ internal sealed class DropQuotesChannel : Channel<StreamMessage>
     }
 
     /// <summary>What names a bar: two messages with the same one are two states of it.</summary>
-    private static object Identity(BarMessage bar) => (bar.Source.Account?.ConnectionAccountId, bar.Source.SourceId, bar.Data.Symbol, bar.Data.Timeframe, bar.Data.Session, bar.Data.Time, string.Join(' ', bar.Subscriptions));
+    private static object Identity(BarMessage bar) => (bar.Context.ConnectionAccountId, bar.Context.Mode, bar.Context.Source, bar.Data.Bar.Symbol, bar.Data.Bar.Timeframe, bar.Data.Bar.Session, bar.Data.Bar.Time, string.Join(' ', bar.Subscriptions));
 
     private sealed class Read : ChannelReader<StreamMessage>
     {

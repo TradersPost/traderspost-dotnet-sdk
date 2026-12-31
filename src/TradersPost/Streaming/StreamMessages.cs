@@ -36,7 +36,7 @@ public abstract record StreamMessage(StreamEndpoint Endpoint, JsonElement Raw)
     public DateTimeOffset? Timestamp => this.Raw.ValueKind == JsonValueKind.Object && this.Raw.TryGetProperty("ts", out var ts) && ts.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(ts.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var moment) ? moment : null;
 }
 
-/// <summary>An account as a message names it.</summary>
+/// <summary>An account as <c>hello</c>, <c>subscribed</c> and <c>access.changed</c> list it.</summary>
 /// <param name="ConnectionAccountId">The id of the connection account.</param>
 /// <param name="Mode">Paper or live.</param>
 /// <param name="BrokerSlug">The broker the user sees.</param>
@@ -48,10 +48,14 @@ public sealed record StreamAccountKey(string ConnectionAccountId, TradingMode Mo
 /// <param name="Channels">The channels.</param>
 public sealed record StreamAccountInfo(StreamAccountKey Account, IReadOnlyList<StreamChannel> Channels);
 
-/// <summary>Where a quote or a bar came from: an account, or a market data source (<see cref="SourceId"/>).</summary>
-/// <param name="Account">The account, null for a market data source.</param>
-/// <param name="SourceId">The id of the market data source (<c>massive</c>), null for an account.</param>
-public sealed record StreamQuoteSource(StreamAccountKey? Account, string? SourceId);
+/// <summary>Whose a message is: a broker account (the first four are set), a market data source (<see cref="Source"/> is set) or your TradersPost account (<see cref="AccountId"/> is set). The others are null.</summary>
+/// <param name="ConnectionAccountId">The id of the connection account.</param>
+/// <param name="Mode">Paper or live.</param>
+/// <param name="BrokerSlug">The broker the user sees.</param>
+/// <param name="PlatformBrokerSlug">The platform that carries the stream (the same as the broker when none other does).</param>
+/// <param name="Source">The id of the market data source (<c>massive</c>).</param>
+/// <param name="AccountId">The id of the TradersPost account.</param>
+public sealed record StreamContext(string? ConnectionAccountId, TradingMode? Mode, string? BrokerSlug, string? PlatformBrokerSlug, string? Source, string? AccountId);
 
 /// <summary>A symbol a subscription refused.</summary>
 /// <param name="Symbol">The symbol as it was sent.</param>
@@ -83,21 +87,36 @@ public sealed record ReauthorizedMessage(StreamEndpoint Endpoint, JsonElement Ra
 /// <summary>The answer to a ping.</summary>
 public sealed record PongMessage(StreamEndpoint Endpoint, JsonElement Raw, string? Id) : StreamMessage(Endpoint, Raw);
 
-/// <summary>The latest quote of a symbol (conflated), with where it came from.</summary>
-public sealed record QuoteMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamQuoteSource Source, Quote Data) : StreamMessage(Endpoint, Raw);
+/// <summary>What a <c>quote</c> message carries.</summary>
+/// <param name="Quote">The quote, in the shape REST uses.</param>
+public sealed record QuoteData(Quote Quote);
+
+/// <summary>The latest quote of a symbol (conflated). <see cref="Context"/> says where it came from, and <see cref="OccurredAt"/> is null when the source gives no time.</summary>
+public sealed record QuoteMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string? Event, DateTimeOffset? OccurredAt, QuoteData Data) : StreamMessage(Endpoint, Raw);
+
+/// <summary>What a <c>bar</c> message carries.</summary>
+/// <param name="Bar">The bar, in the shape REST uses, with its series.</param>
+public sealed record BarData(StreamBar Bar);
 
 /// <summary>
-/// A candlestick bar, forming or closed, with where it came from. It is the whole bar: replace the one you hold with the same time. A closed bar can be sent
+/// A candlestick bar, forming or closed. <see cref="Context"/> says where it came from. It is the whole bar: replace the one you hold with the same time. A closed bar can be sent
 /// again, corrected. Bars missed while disconnected are not sent again: read them with <c>client.Bars</c> after a <see cref="SubscribedMessage"/>.
 /// </summary>
-public sealed record BarMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamQuoteSource Source, StreamBar Data) : StreamMessage(Endpoint, Raw);
+public sealed record BarMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string? Event, DateTimeOffset? OccurredAt, BarData Data) : StreamMessage(Endpoint, Raw);
 
-/// <summary>The complete order after a change, in the shape REST uses.</summary>
-public sealed record OrderMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamAccountKey Account, long Seq, OrderEvent Event, Order Data) : StreamMessage(Endpoint, Raw)
-{
-    /// <summary>The execution that caused a <c>partially_filled</c> or <c>filled</c>, as JSON.</summary>
-    public JsonElement? Fill => this.Raw.TryGetProperty("fill", out var fill) && fill.ValueKind == JsonValueKind.Object ? fill : null;
-}
+/// <summary>The execution that caused an order change.</summary>
+/// <param name="ExecutionId">The broker's id of the execution, null when it gives none.</param>
+/// <param name="Quantity">How much this fill filled, a decimal string.</param>
+/// <param name="Price">The price of this fill, a decimal string.</param>
+public sealed record StreamFill(string? ExecutionId, string Quantity, string Price);
+
+/// <summary>What an <c>order</c> message carries: the order after a change, with the fill that caused it.</summary>
+/// <param name="Order">The complete order, in the shape REST uses.</param>
+/// <param name="Fill">The execution that caused the change, null when the change filled nothing.</param>
+public sealed record OrderData(Order Order, StreamFill? Fill);
+
+/// <summary>An order changed. <see cref="OccurredAt"/> is null when the broker gives no time.</summary>
+public sealed record OrderMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, OrderEvent Event, DateTimeOffset? OccurredAt, long Seq, OrderData Data) : StreamMessage(Endpoint, Raw);
 
 /// <summary>The size of a position after a change.</summary>
 /// <param name="Symbol">The symbol.</param>
@@ -108,24 +127,55 @@ public sealed record OrderMessage(StreamEndpoint Endpoint, JsonElement Raw, IRea
 /// <param name="AverageEntryPrice">A decimal string, null when the broker does not say.</param>
 public sealed record PositionChange(string Symbol, string? AssetClass, string Side, string Quantity, bool Closed, string? AverageEntryPrice);
 
-/// <summary>A change to one position.</summary>
-public sealed record PositionMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamAccountKey Account, long Seq, PositionChange Data) : StreamMessage(Endpoint, Raw);
+/// <summary>What a <c>position</c> message carries.</summary>
+/// <param name="Position">The position after the change.</param>
+public sealed record PositionData(PositionChange Position);
+
+/// <summary>A change to one position. <see cref="OccurredAt"/> is null when the broker gives no time.</summary>
+public sealed record PositionMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string? Event, DateTimeOffset? OccurredAt, long Seq, PositionData Data) : StreamMessage(Endpoint, Raw);
+
+/// <summary>What a <c>snapshot</c> message carries: the list its channel names. The other one is empty.</summary>
+/// <param name="Orders">The orders of this chunk, when the channel is <c>orders</c>.</param>
+/// <param name="Positions">The positions of this chunk, when the channel is <c>positions</c>.</param>
+public sealed record SnapshotData(IReadOnlyList<Order> Orders, IReadOnlyList<Position> Positions);
 
 /// <summary>The whole state of the orders or the positions of an account (or a chunk of it: it is whole when <see cref="Parts"/> chunks arrived). Replace what you hold.</summary>
-public sealed record SnapshotMessage(StreamEndpoint Endpoint, JsonElement Raw, string SubscriptionId, StreamAccountKey Account, string Stream, long Seq, DateTimeOffset? AsOf, SnapshotReason Reason, int Part, int Parts, IReadOnlyList<Order> Orders, IReadOnlyList<Position> Positions) : StreamMessage(Endpoint, Raw);
+public sealed record SnapshotMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string? Event, DateTimeOffset? OccurredAt, long Seq, DateTimeOffset? AsOf, SnapshotReason Reason, int Part, int Parts, SnapshotData Data) : StreamMessage(Endpoint, Raw);
 
-/// <summary>One broker's quotes, bars, orders or positions connection changed state. A failing broker never closes the socket.</summary>
-public sealed record AccountStatusMessage(StreamEndpoint Endpoint, JsonElement Raw, StreamAccountKey Account, StreamChannel Channel, StreamState State, StreamFailureReason? Reason) : StreamMessage(Endpoint, Raw)
-{
-    /// <summary>When the channel entered this state, when the server says.</summary>
-    public DateTimeOffset? Since => this.Raw.TryGetProperty("since", out var since) && since.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(since.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed) ? parsed : null;
-}
+/// <summary>How the upstream of a channel stands.</summary>
+/// <param name="State">Whether it is working.</param>
+/// <param name="Reason">Why it is not <c>open</c>, null when it is and when no reason is known.</param>
+/// <param name="Since">When it entered this state, the same as <see cref="StatusMessage.OccurredAt"/>.</param>
+public sealed record StreamStatus(StreamState State, StreamFailureReason? Reason, DateTimeOffset? Since);
 
-/// <summary>A market data feed changed state.</summary>
-public sealed record SourceStatusMessage(StreamEndpoint Endpoint, JsonElement Raw, string SourceId, StreamChannel Channel, StreamState State, StreamFailureReason? Reason) : StreamMessage(Endpoint, Raw);
+/// <summary>What a <c>status</c> message carries.</summary>
+/// <param name="Status">How the channel stands.</param>
+public sealed record StatusData(StreamStatus Status);
 
-/// <summary>The accounts the credential may stream changed.</summary>
-public sealed record AccessChangedMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<StreamAccountInfo> Added, IReadOnlyList<string> RemovedAccountIds, long GrantVersion) : StreamMessage(Endpoint, Raw);
+/// <summary>
+/// The upstream of a channel changed state, for whoever <see cref="Context"/> names: a broker account, a market data feed (<see cref="StreamContext.Source"/>), or your
+/// TradersPost account (<see cref="StreamContext.AccountId"/>) for the app events, where those that happen while it is not <c>open</c> are not sent later. A failing broker never closes the socket.
+/// </summary>
+public sealed record StatusMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string? Event, DateTimeOffset? OccurredAt, StatusData Data) : StreamMessage(Endpoint, Raw);
+
+/// <summary>An account the credential may no longer stream.</summary>
+/// <param name="ConnectionAccountId">The id of the connection account.</param>
+/// <param name="Mode">Paper or live.</param>
+/// <param name="Reason">Why (<c>access_removed</c>).</param>
+public sealed record StreamAccessRemoved(string ConnectionAccountId, TradingMode Mode, string Reason);
+
+/// <summary>A change of the accounts the credential may stream.</summary>
+/// <param name="Added">The accounts it may stream from here on.</param>
+/// <param name="Removed">The accounts it may no longer stream.</param>
+/// <param name="GrantVersion">A hash of what the credential may stream: compare it for equality only.</param>
+public sealed record StreamAccess(IReadOnlyList<StreamAccountInfo> Added, IReadOnlyList<StreamAccessRemoved> Removed, long GrantVersion);
+
+/// <summary>What an <c>access.changed</c> message carries.</summary>
+/// <param name="Access">What changed.</param>
+public sealed record AccessData(StreamAccess Access);
+
+/// <summary>The accounts the credential may stream changed. It is about the whole connection: <see cref="Subscriptions"/> is empty, and <see cref="Context"/> and <see cref="Channel"/> are null.</summary>
+public sealed record AccessChangedMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext? Context, StreamChannel? Channel, string? Event, DateTimeOffset? OccurredAt, AccessData Data) : StreamMessage(Endpoint, Raw);
 
 /// <summary>A command was refused; the socket stays open.</summary>
 public sealed record StreamErrorMessage(StreamEndpoint Endpoint, JsonElement Raw, string? Id, string Code, string Text) : StreamMessage(Endpoint, Raw)
@@ -153,28 +203,70 @@ public sealed record ClosedMessage(StreamEndpoint Endpoint, JsonElement Raw, int
     public Exception? Error { get; init; }
 }
 
+/// <summary>A signal one of your webhooks received.</summary>
+/// <param name="Id">The id of the signal.</param>
+/// <param name="WebhookId">The id of the webhook.</param>
+public sealed record StreamSignal(string Id, string WebhookId);
+
+/// <summary>A trade of one of your strategy subscriptions.</summary>
+/// <param name="Id">The id of the trade.</param>
+/// <param name="SubscriptionId">The id of the strategy subscription.</param>
+/// <param name="StrategyId">The id of the strategy.</param>
+/// <param name="Status">The status of the trade as the API writes it.</param>
+public sealed record StreamTrade(string Id, string SubscriptionId, string StrategyId, string Status);
+
+/// <summary>The saved Analytics results of your TradersPost account.</summary>
+/// <param name="Id">The id of the account.</param>
+public sealed record StreamAnalytics(string Id);
+
+/// <summary>What an app event carries: the object its type names, with the ids to read it from the REST API. The others are null.</summary>
+/// <param name="Signal">The signal, of a <c>signal</c> message.</param>
+/// <param name="Trade">The trade, of a <c>trade</c> message.</param>
+/// <param name="Analytics">The results, of an <c>analytics</c> message.</param>
+/// <param name="Raw">The whole JSON object, so the one of a type this version does not know can be read too.</param>
+public sealed record AppEventData(StreamSignal? Signal, StreamTrade? Trade, StreamAnalytics? Analytics, JsonElement Raw);
+
 /// <summary>
 /// Something that happened on your TradersPost account (a signal received, a trade done), on the events endpoint. <see cref="StreamMessage.Type"/>,
-/// <see cref="Stream"/> and <see cref="Event"/> are open: new kinds and values are added over time. Missed events are not replayed, so read
+/// <see cref="Channel"/> and <see cref="Event"/> are open: new kinds and values are added over time. Missed events are not replayed, so read
 /// what you need from the REST API after connecting, and drop a repeat by its <see cref="EventId"/>.
 /// </summary>
 /// <param name="Endpoint">The endpoint the message arrived on.</param>
 /// <param name="Raw">The JSON of the message.</param>
 /// <param name="Subscriptions">The ids of the subscriptions it matched.</param>
-/// <param name="Stream">The channel (<c>signals</c>, <c>trades</c>).</param>
+/// <param name="Context">The TradersPost account it happened on (<see cref="StreamContext.AccountId"/>).</param>
+/// <param name="Channel">The channel (<c>signals</c>, <c>trades</c>).</param>
 /// <param name="Event">What happened (<c>created</c>, <c>submitted</c>, <c>rejected</c>...).</param>
+/// <param name="OccurredAt">When it happened, null when the message does not say.</param>
 /// <param name="EventId">The id of the event, the same when it is delivered again.</param>
-/// <param name="AccountId">The id of the TradersPost account.</param>
-/// <param name="OccurredAt">When it happened.</param>
-/// <param name="Data">The JSON object with the ids to read it with, unknown keys included.</param>
-public sealed record AppEventMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, string Stream, string Event, string EventId, string AccountId, DateTimeOffset OccurredAt, JsonElement Data) : StreamMessage(Endpoint, Raw);
+/// <param name="Data">The ids to read it with, unknown keys included.</param>
+public sealed record AppEventMessage(StreamEndpoint Endpoint, JsonElement Raw, IReadOnlyList<string> Subscriptions, StreamContext Context, StreamChannel Channel, string Event, DateTimeOffset? OccurredAt, string EventId, AppEventData Data) : StreamMessage(Endpoint, Raw);
 
 /// <summary>
 /// A message of a type this version does not know, or one it could not read: <see cref="StreamMessage.Raw"/> has it whole. <see cref="Problem"/> is null for a type that
 /// is not known, and says what was wrong when a known type was malformed (a frame without a valid account, a field of another shape, text that is not JSON), so that an
-/// order or position is never delivered with empty ids.
+/// order or position is never delivered with empty ids. An event of a new type can be read by its envelope, the same for every event: each part is null when the message does not have it.
 /// </summary>
-public sealed record UnknownMessage(StreamEndpoint Endpoint, JsonElement Raw, string? Problem = null) : StreamMessage(Endpoint, Raw);
+public sealed record UnknownMessage(StreamEndpoint Endpoint, JsonElement Raw, string? Problem = null) : StreamMessage(Endpoint, Raw)
+{
+    /// <summary>The ids of the subscriptions it matched, empty when it is about the whole connection.</summary>
+    public IReadOnlyList<string>? Subscriptions => StreamParser.Member(this.Raw, "subscriptions", JsonValueKind.Array) == null ? null : StreamParser.Strings(this.Raw, "subscriptions");
+
+    /// <summary>Whose event it is.</summary>
+    public StreamContext? Context => StreamParser.OptionalContext(this.Raw);
+
+    /// <summary>The channel it came on.</summary>
+    public StreamChannel? Channel => StreamParser.OptionalChannel(this.Raw);
+
+    /// <summary>What happened.</summary>
+    public string? Event => StreamParser.Str(this.Raw, "event");
+
+    /// <summary>When it happened.</summary>
+    public DateTimeOffset? OccurredAt => StreamParser.Time(this.Raw, "occurred_at");
+
+    /// <summary>The JSON object of what it is about.</summary>
+    public JsonElement? Data => StreamParser.Member(this.Raw, "data", JsonValueKind.Object);
+}
 
 internal static class StreamParser
 {
@@ -213,26 +305,28 @@ internal static class StreamParser
             case "pong":
                 return new PongMessage(endpoint, raw, Str(raw, "id"));
             case "quote":
-                return new QuoteMessage(endpoint, raw, Strings(raw, "subscriptions"), Source(raw.GetProperty("source")), Model<Quote>(raw.GetProperty("data")));
+                return new QuoteMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw, "source"), Channel(raw), Str(raw, "event"), Time(raw, "occurred_at"), new QuoteData(Model<Quote>(Data(raw, "quote"))));
             case "bar":
-                return new BarMessage(endpoint, raw, Strings(raw, "subscriptions"), Source(raw.GetProperty("source")), Bar(raw.GetProperty("data")));
+                return new BarMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw, "source"), Channel(raw), Str(raw, "event"), Time(raw, "occurred_at"), new BarData(Bar(Data(raw, "bar"))));
             case "order":
-                return new OrderMessage(endpoint, raw, Strings(raw, "subscriptions"), Key(raw), Long(raw, "seq") ?? 0, new OrderEvent(Str(raw, "event") ?? string.Empty), Model<Order>(raw.GetProperty("data")));
+                return new OrderMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw), Channel(raw), new OrderEvent(Str(raw, "event") ?? string.Empty), Time(raw, "occurred_at"), Long(raw, "seq") ?? 0, Update(raw));
             case "position":
-                var data = raw.GetProperty("data");
+                var position = Data(raw, "position");
 
-                return new PositionMessage(endpoint, raw, Strings(raw, "subscriptions"), Key(raw), Long(raw, "seq") ?? 0, new PositionChange(Str(data, "symbol") ?? string.Empty, Str(data, "asset_class"), Str(data, "side") ?? string.Empty, Str(data, "quantity") ?? "0", data.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True, Str(data, "average_entry_price")));
+                return new PositionMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw), Channel(raw), Str(raw, "event"), Time(raw, "occurred_at"), Long(raw, "seq") ?? 0, new PositionData(new PositionChange(Str(position, "symbol") ?? string.Empty, Str(position, "asset_class"), Str(position, "side") ?? string.Empty, Str(position, "quantity") ?? "0", position.TryGetProperty("closed", out var closed) && closed.ValueKind == JsonValueKind.True, Str(position, "average_entry_price"))));
             case "snapshot":
-                var stream = Str(raw, "stream") ?? string.Empty;
-                var items = Array(raw, "data").ToList();
+                var channel = Channel(raw);
 
-                return new SnapshotMessage(endpoint, raw, Str(raw, "subscription_id") ?? string.Empty, Key(raw), stream, Long(raw, "seq") ?? 0, Time(raw, "as_of"), new SnapshotReason(Str(raw, "reason") ?? string.Empty), (int)(Long(raw, "part") ?? 1), (int)(Long(raw, "parts") ?? 1), stream == "orders" ? items.Select(Model<Order>).ToList() : new List<Order>(), stream == "positions" ? items.Select(Model<Position>).ToList() : new List<Position>());
-            case "account.status":
-                return new AccountStatusMessage(endpoint, raw, Key(raw), new StreamChannel(Str(raw, "channel") ?? string.Empty), new StreamState(Str(raw, "state") ?? string.Empty), Why(Str(raw, "reason")));
-            case "source.status":
-                return new SourceStatusMessage(endpoint, raw, Str(raw, "source") ?? string.Empty, new StreamChannel(Str(raw, "channel") ?? string.Empty), new StreamState(Str(raw, "state") ?? string.Empty), Why(Str(raw, "reason")));
+                return new SnapshotMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw), channel, Str(raw, "event"), Time(raw, "occurred_at"), Long(raw, "seq") ?? 0, Time(raw, "as_of"), new SnapshotReason(Str(raw, "reason") ?? string.Empty), (int)(Long(raw, "part") ?? 1), (int)(Long(raw, "parts") ?? 1), new SnapshotData(Items<Order>(raw, channel, "orders"), Items<Position>(raw, channel, "positions")));
+            case "status":
+                var status = Data(raw, "status");
+
+                return new StatusMessage(endpoint, raw, Strings(raw, "subscriptions"), Context(raw, "source", "account_id"), Channel(raw), Str(raw, "event"), Time(raw, "occurred_at"), new StatusData(new StreamStatus(new StreamState(Str(status, "state") ?? string.Empty), Why(Str(status, "reason")), Time(status, "since"))));
             case "access.changed":
-                return new AccessChangedMessage(endpoint, raw, Accounts(raw, "added"), Array(raw, "removed").Select(removed => Str(removed, "connection_account_id") ?? string.Empty).ToList(), Long(raw, "grant_version") ?? 0);
+                var access = Data(raw, "access");
+                var removed = Array(access, "removed").Select(account => new StreamAccessRemoved(Str(account, "connection_account_id") ?? string.Empty, new TradingMode(Str(account, "mode") ?? string.Empty), Str(account, "reason") ?? string.Empty)).ToList();
+
+                return new AccessChangedMessage(endpoint, raw, Strings(raw, "subscriptions"), OptionalContext(raw), OptionalChannel(raw), Str(raw, "event"), Time(raw, "occurred_at"), new AccessData(new StreamAccess(Accounts(access, "added"), removed, Long(access, "grant_version") ?? 0)));
             case "error":
                 return new StreamErrorMessage(endpoint, raw, Str(raw, "id"), Str(raw, "code") ?? string.Empty, Str(raw, "message") ?? string.Empty);
             case "goodbye":
@@ -245,12 +339,48 @@ internal static class StreamParser
     // Known by its shape, not by a list of types: a new kind of app event is read with no change here.
     private static AppEventMessage? AppEvent(StreamEndpoint endpoint, JsonElement raw)
     {
-        if (Str(raw, "event_id") is not { } eventId || Str(raw, "stream") is not { } stream || Str(raw, "event") is not { } name || Str(raw, "account_id") is not { } accountId || Time(raw, "occurred_at") is not { } occurredAt || !raw.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        if (Str(raw, "event_id") is not { } eventId || Str(raw, "channel") is not { } channel || Str(raw, "event") is not { } name || !raw.TryGetProperty("context", out var context) || Str(context, "account_id") == null || !raw.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
         {
             return null;
         }
 
-        return new AppEventMessage(endpoint, raw, Strings(raw, "subscriptions"), stream, name, eventId, accountId, occurredAt, data);
+        return new AppEventMessage(endpoint, raw, Strings(raw, "subscriptions"), ReadContext(context), new StreamChannel(channel), name, Time(raw, "occurred_at"), eventId, EventData(data));
+    }
+
+    private static AppEventData EventData(JsonElement data) => new AppEventData(
+        Member(data, "signal", JsonValueKind.Object) is { } signal ? new StreamSignal(Str(signal, "id") ?? string.Empty, Str(signal, "webhook_id") ?? string.Empty) : null,
+        Member(data, "trade", JsonValueKind.Object) is { } trade ? new StreamTrade(Str(trade, "id") ?? string.Empty, Str(trade, "subscription_id") ?? string.Empty, Str(trade, "strategy_id") ?? string.Empty, Str(trade, "status") ?? string.Empty) : null,
+        Member(data, "analytics", JsonValueKind.Object) is { } analytics ? new StreamAnalytics(Str(analytics, "id") ?? string.Empty) : null,
+        data);
+
+    /// <summary>The object <paramref name="name"/> of the message's <c>data</c>. A message without it is malformed.</summary>
+    private static JsonElement Data(JsonElement message, string name) =>
+        Member(message, "data", JsonValueKind.Object) is { } data && Member(data, name, JsonValueKind.Object) is { } value ? value : throw new FormatException("The data of the message has no " + name + ".");
+
+    /// <summary>The list of a snapshot when its channel names it, else an empty one. A list that is missing is malformed, not empty: the reader replaces what it holds with it.</summary>
+    private static IReadOnlyList<T> Items<T>(JsonElement message, StreamChannel channel, string name)
+    {
+        if (channel.Value != name)
+        {
+            return new List<T>();
+        }
+
+        if (Member(message, "data", JsonValueKind.Object) is not { } data || Member(data, name, JsonValueKind.Array) is not { } items)
+        {
+            throw new FormatException("The data of the message has no " + name + ".");
+        }
+
+        return items.EnumerateArray().Select(Model<T>).ToList();
+    }
+
+    private static OrderData Update(JsonElement message)
+    {
+        var order = Data(message, "order");
+        var fill = Member(message.GetProperty("data"), "fill", JsonValueKind.Object) is { } execution
+            ? new StreamFill(Str(execution, "execution_id"), Str(execution, "quantity") ?? string.Empty, Str(execution, "price") ?? string.Empty)
+            : null;
+
+        return new OrderData(Model<Order>(order), fill);
     }
 
     private static StreamFailureReason? Why(string? reason)
@@ -271,31 +401,49 @@ internal static class StreamParser
     // The constructors refuse what is missing.
     private static StreamBar Bar(JsonElement bar) => new StreamBar(Str(bar, "symbol")!, new BarTimeframe(Str(bar, "timeframe")!), new BarList.SessionEnum(Str(bar, "session")!), Time(bar, "time") ?? throw new FormatException("The bar has no time."), Str(bar, "open")!, Str(bar, "high")!, Str(bar, "low")!, Str(bar, "close")!, Str(bar, "volume"), bar.GetProperty("closed").GetBoolean());
 
-    private static string? Str(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    internal static JsonElement? Member(JsonElement element, string name, JsonValueKind kind) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == kind ? value : null;
+
+    internal static string? Str(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static long? Long(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) ? number : null;
 
-    private static DateTimeOffset? Time(JsonElement element, string name) => Str(element, name) is { } text && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var moment) ? moment : null;
+    internal static DateTimeOffset? Time(JsonElement element, string name) => Str(element, name) is { } text && DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var moment) ? moment : null;
 
     private static IEnumerable<JsonElement> Array(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().ToList() : new List<JsonElement>();
 
-    private static IReadOnlyList<string> Strings(JsonElement element, string name) => Array(element, name).Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString() ?? string.Empty).ToList();
+    internal static IReadOnlyList<string> Strings(JsonElement element, string name) => Array(element, name).Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString() ?? string.Empty).ToList();
+
+    private static StreamChannel Channel(JsonElement message) => new StreamChannel(Str(message, "channel") ?? string.Empty);
+
+    internal static StreamChannel? OptionalChannel(JsonElement message) => Str(message, "channel") is { } channel ? new StreamChannel(channel) : (StreamChannel?)null;
+
+    internal static StreamContext? OptionalContext(JsonElement message) => Member(message, "context", JsonValueKind.Object) is { } context ? ReadContext(context) : null;
 
     private static IReadOnlyList<StreamChannel> Channels(JsonElement element, string name) => Strings(element, name).Select(channel => new StreamChannel(channel)).ToList();
 
-    /// <summary>The account a message names. A message of an account without its id, mode or broker is malformed: it is not delivered with empty values (the parser turns the exception into an <see cref="UnknownMessage"/> that says why).</summary>
-    private static StreamAccountKey Key(JsonElement element)
+    /// <summary>
+    /// Whose the message is: a broker account, or what one of <paramref name="others"/> names (<c>source</c>, <c>account_id</c>). A message without it is malformed: it is not
+    /// delivered with empty values (the parser turns the exception into an <see cref="UnknownMessage"/> that says why).
+    /// </summary>
+    private static StreamContext Context(JsonElement message, params string[] others)
     {
-        var id = Str(element, "connection_account_id");
-        var mode = Str(element, "mode");
-        var broker = Str(element, "broker_slug");
+        message.TryGetProperty("context", out var context);
 
-        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(mode) || string.IsNullOrEmpty(broker))
+        if (!IsAccount(context) && others.All(other => string.IsNullOrEmpty(Str(context, other))))
         {
-            throw new FormatException("The message has no valid account: connection_account_id, mode and broker_slug are required.");
+            throw new FormatException("The context of the message has no valid account: connection_account_id, mode and broker_slug are required" + string.Concat(others.Select(other => ", or " + other)) + ".");
         }
 
-        return new StreamAccountKey(id, new TradingMode(mode), broker, Str(element, "platform_broker_slug") ?? broker);
+        return ReadContext(context);
+    }
+
+    private static StreamContext ReadContext(JsonElement context) => new StreamContext(Str(context, "connection_account_id"), Str(context, "mode") is { } mode ? new TradingMode(mode) : (TradingMode?)null, Str(context, "broker_slug"), Str(context, "platform_broker_slug"), Str(context, "source"), Str(context, "account_id"));
+
+    private static StreamAccountKey Key(JsonElement account)
+    {
+        var broker = Str(account, "broker_slug")!;
+
+        return new StreamAccountKey(Str(account, "connection_account_id")!, new TradingMode(Str(account, "mode")!), broker, Str(account, "platform_broker_slug") ?? broker);
     }
 
     /// <summary>The accounts of a list (<c>hello.accounts</c>, <c>access.changed.added</c>); an entry that is not a valid account is left out, so one bad entry does not hide the rest (and the hello that makes the stream subscribe).</summary>
@@ -303,9 +451,7 @@ internal static class StreamParser
 
     private static bool IsAccount(JsonElement element) => !string.IsNullOrEmpty(Str(element, "connection_account_id")) && !string.IsNullOrEmpty(Str(element, "mode")) && !string.IsNullOrEmpty(Str(element, "broker_slug"));
 
-    private static StreamQuoteSource Source(JsonElement source) => Str(source, "connection_account_id") != null ? new StreamQuoteSource(Key(source), null) : new StreamQuoteSource(null, Str(source, "source"));
-
-    private static SubscribedTarget Target(JsonElement target) => new SubscribedTarget(Str(target, "connection_account_id") != null ? Key(target) : null, Str(target, "source"), Str(target, "state") == "active", Why(Str(target, "reason")));
+    private static SubscribedTarget Target(JsonElement target) => new SubscribedTarget(IsAccount(target) ? Key(target) : null, Str(target, "source"), Str(target, "state") == "active", Why(Str(target, "reason")));
 
     private static IReadOnlyList<RejectedSymbol> Rejected(JsonElement element) => Array(element, "rejected_symbols").Select(rejected => new RejectedSymbol(Str(rejected, "symbol") ?? string.Empty, Str(rejected, "code") ?? string.Empty)).ToList();
 }

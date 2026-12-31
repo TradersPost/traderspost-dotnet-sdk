@@ -347,7 +347,7 @@ public sealed class OAuthClient : IDisposable
     /// (<see cref="OAuthOptions.WithMetadata"/>).
     /// </summary>
     /// <param name="redirectUri">Where the person comes back to: one the app registered, exactly.</param>
-    /// <param name="scopes">The permissions to ask for. Empty or null asks for the read scopes only (<c>read:account</c>, <c>read:trading</c>); <see cref="Scope.Defaults"/> is a common choice.</param>
+    /// <param name="scopes">The permissions to ask for. Empty or null asks for the read scopes only (<c>read:account</c>, <c>read:trading</c>, <c>read:analytics</c>); <see cref="Scope.Defaults"/> is a common choice.</param>
     /// <param name="state">Ties the answer to this request. Null makes a random one (the better choice).</param>
     /// <param name="resource">RFC 8707: the API address. The server accepts the production API address with or without a trailing slash, so leave it out unless a server asks.</param>
     /// <returns>The page to send the person to, and the state and the verifier to keep.</returns>

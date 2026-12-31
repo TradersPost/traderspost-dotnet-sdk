@@ -66,7 +66,8 @@ namespace TradersPost.Model
         /// <param name="broker">The name of the broker, for display. (required).</param>
         /// <param name="brokerSlug">The broker&#39;s slug, such as alpaca or, for a prop firm, topstep. (required).</param>
         /// <param name="platformBrokerSlug">The slug of the platform that powers the broker, such as projectx for the prop firm topstep. The same as &#x60;broker_slug&#x60; when no platform powers it. (required).</param>
-        public ConnectionAccount(string id, TradingMode mode, string name, bool enabled, string brokerAccountId, string displayAccountId, bool entryLocked, DateTimeOffset? entryLockUntil, string connectionId, string brokerId, string broker, string brokerSlug, string platformBrokerSlug)
+        /// <param name="logoUrl">The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant. (required).</param>
+        public ConnectionAccount(string id, TradingMode mode, string name, bool enabled, string brokerAccountId, string displayAccountId, bool entryLocked, DateTimeOffset? entryLockUntil, string connectionId, string brokerId, string broker, string brokerSlug, string platformBrokerSlug, string? logoUrl)
         {
             this.Id = id;
             this.Mode = mode;
@@ -111,6 +112,7 @@ namespace TradersPost.Model
                 throw new ArgumentNullException("platformBrokerSlug", "platformBrokerSlug is a required property for ConnectionAccount and cannot be null");
             }
             this.PlatformBrokerSlug = platformBrokerSlug;
+            this.LogoUrl = logoUrl;
         }
 
         /// <summary>
@@ -196,6 +198,13 @@ namespace TradersPost.Model
         /// <value>The slug of the platform that powers the broker, such as projectx for the prop firm topstep. The same as &#x60;broker_slug&#x60; when no platform powers it.</value>
         [DataMember(Name = "platform_broker_slug", EmitDefaultValue = true)]
         public string PlatformBrokerSlug { get; set; }
+
+        /// <summary>
+        /// The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.
+        /// </summary>
+        /// <value>The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.</value>
+        [DataMember(Name = "logo_url", EmitDefaultValue = true)]
+        public string? LogoUrl { get; set; }
 
         /// <summary>
         /// Returns the string presentation of the object

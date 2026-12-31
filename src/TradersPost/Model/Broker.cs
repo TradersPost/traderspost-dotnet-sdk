@@ -54,7 +54,8 @@ namespace TradersPost.Model
         /// <param name="modes">The modes a connection can have: paper, live or both. (required).</param>
         /// <param name="poweredBy">The slugs of the brokers or platforms the firm runs on, for a prop firm. Empty otherwise. The set grows with the brokers TradersPost supports, so it is text and not a closed list. (required).</param>
         /// <param name="assetClasses">The asset classes the broker can trade. (required).</param>
-        public Broker(string id, string slug, string name, bool isPropFirm, bool supportsOauth, List<TradingMode> modes, List<string> poweredBy, List<AssetClass> assetClasses)
+        /// <param name="logoUrl">The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant. (required).</param>
+        public Broker(string id, string slug, string name, bool isPropFirm, bool supportsOauth, List<TradingMode> modes, List<string> poweredBy, List<AssetClass> assetClasses, string? logoUrl)
         {
             this.Id = id;
             // to ensure "slug" is required (not null)
@@ -89,6 +90,7 @@ namespace TradersPost.Model
                 throw new ArgumentNullException("assetClasses", "assetClasses is a required property for Broker and cannot be null");
             }
             this.AssetClasses = assetClasses;
+            this.LogoUrl = logoUrl;
         }
 
         /// <summary>
@@ -146,6 +148,13 @@ namespace TradersPost.Model
         /// <value>The asset classes the broker can trade.</value>
         [DataMember(Name = "asset_classes", EmitDefaultValue = true)]
         public List<AssetClass> AssetClasses { get; set; }
+
+        /// <summary>
+        /// The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.
+        /// </summary>
+        /// <value>The address of the broker&#39;s logo, an SVG image. Null when TradersPost has none. The logo is a trademark of the broker: use it only to show which broker is meant.</value>
+        [DataMember(Name = "logo_url", EmitDefaultValue = true)]
+        public string? LogoUrl { get; set; }
 
         /// <summary>
         /// Returns the string presentation of the object

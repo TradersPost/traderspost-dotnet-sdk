@@ -18,7 +18,7 @@ try
         switch (message)
         {
             case QuoteMessage quote:
-                Console.WriteLine($"{quote.Data.Symbol} {quote.Data.Bid} / {quote.Data.Ask}");
+                Console.WriteLine($"{quote.Data.Quote.Symbol} {quote.Data.Quote.Bid} / {quote.Data.Quote.Ask}");
                 break;
             case ClosedMessage closed when closed.Reconnecting:
                 Console.WriteLine($"reconnecting in {closed.Delay.TotalSeconds:0.0} seconds");
